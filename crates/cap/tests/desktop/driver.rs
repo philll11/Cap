@@ -1,0 +1,545 @@
+//! The hands and eyes of a person: keys, pointer, windows, clipboard and screen.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    thread::{self, sleep},
+    time::{Duration, Instant},
+};
+
+use cap::{capture, png};
+use cap_core::document::Bitmap;
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, ClientToScreen, DIB_RGB_COLORS, EndPaint, PAINTSTRUCT,
+            SetDIBitsToDevice,
+        },
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            DataExchange::{
+                CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+            },
+            LibraryLoader::GetModuleHandleW,
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+            Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetGuiResources, GetProcessHandleCount},
+        },
+        UI::{
+            Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants},
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+                KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, MapVirtualKeyW, RegisterHotKey, SendInput,
+                UnregisterHotKey, VIRTUAL_KEY,
+            },
+            WindowsAndMessaging::{
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClassNameW,
+                GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW, GetWindowThreadProcessId,
+                HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+                SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_PAINT,
+                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            },
+        },
+    },
+    core::{BOOL, w},
+};
+
+pub const ENTER: u16 = 0x0D;
+pub const ESC: u16 = 0x1B;
+pub const CTRL: u16 = 0x11;
+pub const ALT: u16 = 0x12;
+/// Hardly any keyboard has this key, so no other program uses it.
+pub const F20: u16 = 0x83;
+
+/// How long a person would wait before saying that nothing happens.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Waits until `look` finds something.
+pub fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(started.elapsed() < PATIENCE, "waited in vain: {what}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// Gives the desktop to one test at a time.
+pub fn desktop() -> MutexGuard<'static, ()> {
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    // A test that failed leaves the desktop as usable as one that passed.
+    let turn = DESKTOP.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: plain calls. The first one fails from the second test on, when it is already done.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    turn
+}
+
+// Keys and pointer
+
+fn send(inputs: &[INPUT]) {
+    // SAFETY: the inputs are complete.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "Windows refused the input");
+    sleep(Duration::from_millis(5));
+}
+
+fn key(code: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    // Print Screen, Page Up to Down, and Delete.
+    let extended = matches!(code, 0x21..=0x28 | 0x2C..=0x2E);
+    let flags = if extended { flags | KEYEVENTF_EXTENDEDKEY } else { flags };
+    // SAFETY: a plain query.
+    let scan = unsafe { MapVirtualKeyW(u32::from(code), MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(code), wScan: scan, dwFlags: flags, ..Default::default() },
+        },
+    }
+}
+
+/// Presses the keys in order, and lets them go in reverse order.
+pub fn press(keys: &[u16]) {
+    for code in keys {
+        send(&[key(*code, KEYBD_EVENT_FLAGS::default())]);
+    }
+    for code in keys.iter().rev() {
+        send(&[key(*code, KEYEVENTF_KEYUP)]);
+    }
+}
+
+pub fn type_text(text: &str) {
+    for unit in text.encode_utf16() {
+        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+            let ki = KEYBDINPUT { wScan: unit, dwFlags: flags, ..Default::default() };
+            send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+        }
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS) {
+    let mi = MOUSEINPUT { dwFlags: flags, ..Default::default() };
+    send(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }]);
+}
+
+pub type Point = (i32, i32);
+
+pub fn point_at((x, y): Point) {
+    // Windows accelerates relative moves. A move by nothing turns the new place into a real event.
+    // SAFETY: a plain call.
+    unsafe { SetCursorPos(x, y).expect("move the pointer") };
+    mouse(MOUSEEVENTF_MOVE);
+}
+
+pub fn click(at: Point) {
+    point_at(at);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
+pub fn drag(from: Point, to: Point) {
+    const STEPS: i32 = 8;
+    point_at(from);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    for step in 1..=STEPS {
+        point_at((from.0 + (to.0 - from.0) * step / STEPS, from.1 + (to.1 - from.1) * step / STEPS));
+    }
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
+// Windows
+
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub handle: HWND,
+    pub title: String,
+    pub class: String,
+}
+
+impl Found {
+    /// The middle of the part inside the borders.
+    pub fn middle(&self) -> Point {
+        let mut area = RECT::default();
+        // SAFETY: `area` outlives the call.
+        unsafe { GetClientRect(self.handle, &mut area).expect("the window is open") };
+        to_screen(self.handle, (area.right / 2, area.bottom / 2))
+    }
+
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { GetForegroundWindow() == self.handle }
+    }
+
+    /// Clicks on the control that a screen reader would call `name`.
+    pub fn click_on(&self, name: &str) {
+        let area = until(name, || self.control(name).filter(|area| area.right > area.left));
+        click(((area.left + area.right) / 2, (area.top + area.bottom) / 2));
+    }
+
+    /// Where the control with this name is on the screen.
+    pub fn control(&self, name: &str) -> Option<RECT> {
+        // SAFETY: COM is started on this thread, and every object is used on it.
+        unsafe {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
+            let window = automation.ElementFromHandle(self.handle).ok()?;
+            let all = window.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
+            let parts = (0..all.Length().ok()?).filter_map(|index| all.GetElement(index).ok());
+            let named = |part: &IUIAutomationElement| part.CurrentName().is_ok_and(|found| found == *name);
+            parts.into_iter().find(named)?.CurrentBoundingRectangle().ok()
+        }
+    }
+}
+
+fn to_screen(window: HWND, (x, y): Point) -> Point {
+    let mut point = POINT { x, y };
+    // SAFETY: `point` outlives the call.
+    assert!(unsafe { ClientToScreen(window, &mut point) }.as_bool(), "the window is open");
+    (point.x, point.y)
+}
+
+fn visible_windows(process: u32) -> Vec<Found> {
+    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, which outlives the enumeration.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
+        true.into()
+    }
+    let mut handles = Vec::<HWND>::new();
+    // SAFETY: the vector outlives the call.
+    unsafe { EnumWindows(Some(add), LPARAM(&raw mut handles as isize)).expect("list the windows") };
+    let text = |read: &dyn Fn(&mut [u16]) -> i32| {
+        let mut buffer = [0; 256];
+        let length = read(&mut buffer) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    };
+    handles
+        .into_iter()
+        .filter(|window| {
+            let mut owner = 0;
+            // SAFETY: plain queries. They fail for a window that was closed in the meantime.
+            unsafe {
+                GetWindowThreadProcessId(*window, Some(&mut owner));
+                owner == process && IsWindowVisible(*window).as_bool()
+            }
+        })
+        .map(|handle| Found {
+            handle,
+            // SAFETY: the buffers outlive the calls.
+            title: text(&|buffer| unsafe { GetWindowTextW(handle, buffer) }),
+            // SAFETY: as above.
+            class: text(&|buffer| unsafe { GetClassNameW(handle, buffer) }),
+        })
+        .collect()
+}
+
+// The program
+
+/// What a copy of the program holds on to.
+#[derive(Clone, Copy, Debug)]
+pub struct Usage {
+    pub gdi: u32,
+    pub user: u32,
+    pub handles: u32,
+}
+
+/// The real program, with settings and logs of its own.
+pub struct Cap {
+    process: Child,
+    folder: PathBuf,
+}
+
+impl Cap {
+    /// Starts the program with `settings`, and waits until it listens to its shortcuts.
+    pub fn start(name: &str, settings: &str) -> Self {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop").join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("make the folder");
+        let shots = folder.join("shots").to_string_lossy().replace('\\', "/");
+        let shortcuts = "capture = \"F20\"\n\"capture.window\" = \"Alt+F20\"\n\"capture.screen\" = \"Ctrl+F20\"";
+        let text = format!("welcomed = true\nfolder = \"{shots}\"\n{settings}\n[shortcuts]\n{shortcuts}\n");
+        fs::write(folder.join("settings.toml"), text).expect("write the settings");
+        let cap = Self { process: Self::command(&folder).spawn().expect("start the program"), folder };
+        until("the program takes its shortcut", || (!is_free(F20)).then_some(()));
+        cap
+    }
+
+    fn command(folder: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cap-snip"));
+        command.arg("--data-dir").arg(folder);
+        command
+    }
+
+    /// Starts the program a second time, as a click in the Start menu does, and returns whether it was happy.
+    pub fn start_again(&self, argument: &str) -> bool {
+        Self::command(&self.folder).arg(argument).status().expect("start the program again").success()
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn shots(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.folder.join("shots")).into_iter().flatten();
+        files.map(|file| file.expect("read the folder").path()).collect()
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.process.try_wait().expect("ask for the process").is_none()
+    }
+
+    pub fn windows(&self) -> Vec<Found> {
+        visible_windows(self.process.id())
+    }
+
+    pub fn find(&self, title: &str) -> Option<Found> {
+        self.windows().into_iter().find(|window| window.title.contains(title))
+    }
+
+    /// Waits for a window, until it has the keyboard.
+    pub fn window(&self, title: &str) -> Found {
+        until(title, || self.find(title).filter(Found::has_focus))
+    }
+
+    pub fn editor(&self) -> Found {
+        self.window("Screenshot")
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.windows().iter().any(|window| window.class == "CapScreenshot.Overlay")
+    }
+
+    /// Presses the capture shortcut, and waits until the screen is frozen and listens to keys.
+    pub fn freeze(&self) {
+        press(&[F20]);
+        until("the screen freezes", || {
+            self.windows().iter().find(|w| w.class == "CapScreenshot.Overlay" && w.has_focus()).map(|_| ())
+        });
+    }
+
+    pub fn wait_until_gone(&self, title: &str) {
+        until("the window closes", || self.find(title).is_none().then_some(()));
+    }
+
+    pub fn usage(&self) -> Usage {
+        use std::os::windows::io::AsRawHandle;
+        let process = HANDLE(self.process.as_raw_handle());
+        let mut handles = 0;
+        // SAFETY: the handle belongs to the child, which is alive as long as `self`.
+        unsafe {
+            GetProcessHandleCount(process, &mut handles).expect("count the handles");
+            Usage {
+                gdi: GetGuiResources(process, GR_GDIOBJECTS),
+                user: GetGuiResources(process, GR_USEROBJECTS),
+                handles,
+            }
+        }
+    }
+}
+
+impl Drop for Cap {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            // Shows what the person would have seen.
+            if let Ok(screen) = capture::Frozen::take() {
+                let _ = fs::write(self.folder.join("failed.png"), png::encode(&screen.everything().image, 1.0));
+            }
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+pub fn is_free(code: u16) -> bool {
+    // SAFETY: plain calls for this thread.
+    unsafe {
+        let free = RegisterHotKey(None, 1, Default::default(), u32::from(code)).is_ok();
+        if free {
+            let _ = UnregisterHotKey(None, 1);
+        }
+        free
+    }
+}
+
+// Something to take a picture of
+
+/// A window in which every pixel has its own colour, so that a picture of it shows the slightest shift.
+pub struct Board {
+    window: HWND,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Board {
+    pub const WIDTH: i32 = 500;
+    pub const HEIGHT: i32 = 320;
+
+    /// Opens the window and gives it the keyboard.
+    pub fn open() -> Self {
+        let (tell, told) = mpsc::channel();
+        let thread = thread::spawn(move || run_board(&tell));
+        let window = HWND(told.recv().expect("the window opens") as *mut _);
+        let board = Self { window, thread: Some(thread) };
+        let found = Found { handle: window, title: String::new(), class: String::new() };
+        until("the test window gets the keyboard", || {
+            // SAFETY: plain calls. Being on top for a moment puts the window in front of the others.
+            unsafe {
+                for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                    let _ = SetWindowPos(window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                }
+            }
+            click(board.at(Self::WIDTH / 2, -12));
+            sleep(Duration::from_millis(100));
+            found.has_focus().then_some(())
+        });
+        board
+    }
+
+    /// A pixel of the pattern as a place on the screen.
+    pub fn at(&self, x: i32, y: i32) -> Point {
+        to_screen(self.window, (x, y))
+    }
+
+    /// Blue, green, red and alpha of a pixel of the pattern.
+    pub fn color(x: i32, y: i32) -> [u8; 4] {
+        let mixed = (x * 31 + y * 17) as u8;
+        [x as u8, y as u8, mixed, 255]
+    }
+
+    /// Whether `picture` shows the pattern from `left`, `top` on.
+    pub fn is_in(picture: &Bitmap, left: i32, top: i32) -> bool {
+        let pixels = picture.pixels().as_chunks::<4>().0;
+        let places = (0..picture.height() as i32).flat_map(|y| (0..picture.width() as i32).map(move |x| (x, y)));
+        places.zip(pixels).all(|((x, y), pixel)| *pixel == Self::color(left + x, top + y))
+    }
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        // SAFETY: a plain message.
+        let _ = unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_board(tell: &mpsc::Sender<isize>) {
+    // SAFETY: the texts and the procedure live as long as the program, and `message` outlives the calls.
+    unsafe {
+        let instance = GetModuleHandleW(None).expect("the module of the test");
+        let class = w!("CapTest.Board");
+        RegisterClassW(&WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(board_procedure),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("Test window"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            80,
+            60,
+            Board::WIDTH + 60,
+            Board::HEIGHT + 80,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("open the test window");
+        tell.send(window.0 as isize).expect("the test waits for the window");
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+unsafe extern "system" fn board_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the arguments come from Windows, and the pixels outlive the call that reads them.
+    unsafe {
+        match message {
+            WM_PAINT => {
+                let places = (0..Board::HEIGHT).flat_map(|y| (0..Board::WIDTH).map(move |x| (x, y)));
+                let pixels: Vec<u8> = places.flat_map(|(x, y)| Board::color(x, y)).collect();
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: Board::WIDTH,
+                        biHeight: -Board::HEIGHT,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut paint = PAINTSTRUCT::default();
+                let target = BeginPaint(window, &mut paint);
+                let (width, height) = (Board::WIDTH as u32, Board::HEIGHT as u32);
+                let data = pixels.as_ptr().cast();
+                SetDIBitsToDevice(target, 0, 0, width, height, 0, 0, 0, height, data, &info, DIB_RGB_COLORS);
+                let _ = EndPaint(window, &paint);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+}
+
+// The clipboard
+
+/// Changes whenever something is copied.
+pub fn copies() -> u32 {
+    // SAFETY: a plain query.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Waits for the picture that is copied after `before`, and returns it the way another program would read it.
+pub fn copied_after(before: u32) -> Bitmap {
+    until("a picture on the clipboard", || (copies() != before).then(read_clipboard).flatten())
+}
+
+fn read_clipboard() -> Option<Bitmap> {
+    // SAFETY: the clipboard is closed again, and the block is only read while it is locked and the clipboard is open.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let png = GetClipboardData(RegisterClipboardFormatW(w!("PNG"))).ok().and_then(|data| {
+            let block = HGLOBAL(data.0);
+            let memory = GlobalLock(block).cast::<u8>();
+            let bytes = (!memory.is_null()).then(|| std::slice::from_raw_parts(memory, GlobalSize(block)).to_vec());
+            let _ = GlobalUnlock(block);
+            bytes
+        });
+        let _ = CloseClipboard();
+        Some(decode(&png?))
+    }
+}
+
+/// Reads a PNG file into blue, green, red and alpha.
+pub fn decode(bytes: &[u8]) -> Bitmap {
+    let mut reader = ::png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("read the picture");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("the picture fits in memory")];
+    let frame = reader.next_frame(&mut pixels).expect("read the pixels");
+    pixels.truncate(frame.buffer_size());
+    let pixels = match frame.color_type {
+        ::png::ColorType::Rgb => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect(),
+        ::png::ColorType::Rgba => pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+        other => panic!("Cap does not write {other:?}"),
+    };
+    Bitmap::new(frame.width, frame.height, pixels).expect("the size fits the pixels")
+}
