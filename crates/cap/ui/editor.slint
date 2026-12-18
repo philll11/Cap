@@ -417,13 +417,13 @@ export component EditorWindow inherits Window {
             }
         }
 
-        // Keeps its height when it is empty, so that the canvas never jumps.
+        // Keeps its height when it is empty, so that the canvas never jumps. The groups bring their own space along,
+        // because the ones that are hidden would still get some from the layout.
         options := HorizontalLayout {
             height: root.whole(19px + 1.5rem);
             padding: 6px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 4px;
             alignment: LayoutAlignment.start;
 
             if root.has-color: colors := FocusScope {
@@ -456,7 +456,9 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.has-size: VerticalDivider { }
+            if root.has-size: VerticalDivider {
+                width: 17px;
+            }
 
             if root.has-size: sizes := FocusScope {
                 width: 33px + 4.5rem;
@@ -494,6 +496,7 @@ export component EditorWindow inherits Window {
                 width: root.has-number ? number-row.preferred-width : 0px;
 
                 number-row := HorizontalLayout {
+                    padding-left: 4px;
                     spacing: 8px;
 
                     VerticalDivider { }
@@ -524,6 +527,7 @@ export component EditorWindow inherits Window {
                 width: root.is-resizing ? size-row.preferred-width : 0px;
 
                 size-row := HorizontalLayout {
+                    padding-right: 4px;
                     spacing: 8px;
 
                     Text {
@@ -615,7 +619,9 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.can-delete && root.has-color: VerticalDivider { }
+            if root.has-color && (root.can-delete || root.hint != ""): VerticalDivider {
+                width: 17px;
+            }
 
             if root.can-delete: IconButton {
                 side: 28px;
