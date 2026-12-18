@@ -36,6 +36,7 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 windows-canvas = "0.101.0"
 windows-numerics = "0.101.0"
 windows-registry = "0.101.0"
+# Must be the version that windows-canvas uses, because the two share types.
 windows-text = "0.101.0"
 
 [dependencies.windows]
@@ -73,6 +74,6 @@ features = [
 ]
 
 [build-dependencies]
-resvg = { version = "0.49", default-features = false }
+resvg = { version = "0.51", default-features = false }
 slint-build = "~1.19.1"
 winresource = "0.1.34"
