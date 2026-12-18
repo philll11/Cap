@@ -424,8 +424,8 @@ fn heading(action: Action) -> (&'static str, &'static str) {
         Action::Capture => {
             ("Capture", "Work in every app. Print Screen can fail while an administrator window is in front.")
         }
-        Action::Tool(Tool::Select) => ("Tools", "Work while the editor is open"),
-        Action::CopyAndClose => ("Editor", "Work while the editor is open"),
+        Action::Tool(Tool::Select) => ("Tools", "Work in the editor."),
+        Action::CopyAndClose => ("Editor", "Work in the editor."),
         _ => ("", ""),
     }
 }
