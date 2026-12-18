@@ -50,8 +50,11 @@ use windows::{
     core::{BOOL, HSTRING, w},
 };
 
+pub const TAB: u16 = 0x09;
 pub const ENTER: u16 = 0x0D;
+pub const SHIFT: u16 = 0x10;
 pub const ESC: u16 = 0x1B;
+pub const RIGHT: u16 = 0x27;
 pub const CTRL: u16 = 0x11;
 pub const ALT: u16 = 0x12;
 /// Hardly any keyboard has this key, so no other program uses it.
@@ -688,4 +691,17 @@ impl Drop for Taken {
         // SAFETY: the shortcut was registered on this thread.
         let _ = unsafe { UnregisterHotKey(None, self.0) };
     }
+}
+
+/// Waits until the control that a screen reader would call `name` has the keyboard.
+pub fn wait_for_keys(name: &str) {
+    until(&format!("the keyboard is in {name}"), || {
+        // SAFETY: as in `control`.
+        let focused = unsafe {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
+            automation.GetFocusedElement().and_then(|part| part.CurrentName()).ok()?
+        };
+        (focused == *name).then_some(())
+    });
 }

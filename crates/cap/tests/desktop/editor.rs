@@ -127,3 +127,41 @@ fn two_editors_do_not_mix_their_marks() {
         }
     }
 }
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_numeric_keypad_zooms() {
+    const NUM_ADD: u16 = 0x6B;
+    const NUM_SUBTRACT: u16 = 0x6D;
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("keypad", "");
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let editor = cap.editor();
+    let has_its_own_size = || editor.control("Zoom 100%, show at 100%");
+    until("the picture shows at its own size", has_its_own_size);
+    press(&[CTRL, NUM_ADD]);
+    until("the picture grows", || has_its_own_size().is_none().then_some(()));
+    press(&[CTRL, NUM_SUBTRACT]);
+    until("the picture shrinks again", has_its_own_size);
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_screen_reader_hears_the_chosen_tool() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("spoken", "");
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    cap.editor();
+    press(&[u16::from(b'V')]);
+    // Backwards from the canvas to the toolbar.
+    for control in ["Copy and close", "Save, Ctrl + S", "Select, V"] {
+        press(&[SHIFT, TAB]);
+        wait_for_keys(control);
+    }
+    press(&[RIGHT]);
+    wait_for_keys("Number, N");
+}
