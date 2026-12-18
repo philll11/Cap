@@ -4,3 +4,4 @@
 *.ttf binary
 *.ps1 text eol=crlf
 *.iss text eol=crlf
+vendor/** -text linguist-vendored
