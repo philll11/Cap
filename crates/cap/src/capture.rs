@@ -1,0 +1,350 @@
+//! Copies the screen once, together with where every window was. Everything else works on that copy.
+
+use std::{ffi::c_void, mem::size_of};
+
+use cap_core::{
+    document::Bitmap,
+    geometry::{Desktop, Monitor, PxPoint, PxRect},
+    picker::{Choice, WindowArea},
+};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_CAN_NOT_COMPLETE, HWND, LPARAM, POINT, RECT},
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+                DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, HBITMAP, HDC, HMONITOR,
+                ReleaseDC, SRCCOPY, SelectObject,
+            },
+        },
+        System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{
+                EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
+                GetLayeredWindowAttributes, GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA, WS_CAPTION,
+                WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_THICKFRAME,
+            },
+        },
+    },
+    core::{BOOL, Error, Result, s, w},
+};
+
+/// Radius of the rounded corners that Windows 11 gives to windows, in logical units.
+const CORNER_RADIUS: f32 = 8.0;
+
+/// The pixels of one monitor, in memory that Windows copied them to.
+pub struct Shot {
+    pixels: *const u8,
+    length: usize,
+    bitmap: HBITMAP,
+}
+
+impl Shot {
+    /// Blue, green, red and an unused byte per pixel, from the top row down.
+    pub fn pixels(&self) -> &[u8] {
+        // SAFETY: the bitmap owns `length` bytes at `pixels` until `drop`, and nothing writes to them any more.
+        unsafe { std::slice::from_raw_parts(self.pixels, self.length) }
+    }
+
+    fn take(area: &PxRect) -> Result<Self> {
+        let (width, height) = (area.width(), area.height());
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative for rows from the top down.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: every object is released below on every path, and `bits` is valid while the bitmap exists.
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let made = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+            let copied = made.and_then(|bitmap| {
+                let shot = Self { pixels: bits.cast(), length: width as usize * height as usize * 4, bitmap };
+                let before = SelectObject(memory, bitmap.into());
+                let mode = SRCCOPY | CAPTUREBLT;
+                let copied = BitBlt(memory, 0, 0, width, height, Some(screen), area.left, area.top, mode);
+                let _ = GdiFlush();
+                SelectObject(memory, before);
+                copied.map(|()| shot)
+            });
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+            copied
+        }
+    }
+}
+
+impl Drop for Shot {
+    fn drop(&mut self) {
+        // SAFETY: the bitmap is ours and is not selected into a device context.
+        let _ = unsafe { DeleteObject(self.bitmap.into()) };
+    }
+}
+
+// SAFETY: the pixels are written before the value is handed out, and only read afterwards.
+unsafe impl Send for Shot {}
+
+/// The screen at one moment.
+pub struct Frozen {
+    pub desktop: Desktop,
+    /// One per monitor, in the order of `desktop.monitors()`.
+    pub shots: Vec<Shot>,
+    /// Front to back.
+    pub windows: Vec<WindowArea>,
+    pub focused: Option<WindowArea>,
+    pub pointer: PxPoint,
+}
+
+impl Frozen {
+    pub fn take() -> Result<Self> {
+        // The focused window comes first: it is what the person was looking at when they pressed the key.
+        // SAFETY: a plain query.
+        let focused = visible_area(unsafe { GetForegroundWindow() });
+        let windows = windows();
+        let desktop = Desktop::new(monitors()).ok_or_else(|| Error::from(ERROR_CAN_NOT_COMPLETE))?;
+        let shots = std::thread::scope(|scope| {
+            let copies: Vec<_> =
+                desktop.monitors().iter().map(|m| scope.spawn(move || Shot::take(&m.bounds))).collect();
+            copies.into_iter().map(|c| c.join().expect("copying the screen does not panic")).collect::<Result<_>>()
+        })?;
+        Ok(Self { desktop, shots, windows, focused, pointer: pointer() })
+    }
+
+    /// Cuts out what was chosen. Returns the image and the scale of the monitor it came from.
+    pub fn cut(&self, choice: &Choice) -> (Bitmap, f32) {
+        let area = match choice {
+            Choice::Region(area) => *area,
+            Choice::Window(window) => window.bounds,
+            Choice::Screen(index) => self.desktop.monitors()[*index].bounds,
+        };
+        let scale = self.desktop.scale_for(&area);
+        let mut pixels = self.pixels_of(&area);
+        if let Choice::Window(window) = choice
+            && has_round_corners(HWND(window.id as *mut c_void))
+        {
+            round_corners(&mut pixels, area.width() as usize, CORNER_RADIUS * scale);
+        }
+        (image(&area, pixels), scale)
+    }
+
+    /// All monitors in one image. Space outside them stays transparent.
+    pub fn everything(&self) -> (Bitmap, f32) {
+        let area = self.desktop.bounds();
+        (image(&area, self.pixels_of(&area)), self.desktop.scale_for(&area))
+    }
+
+    fn pixels_of(&self, area: &PxRect) -> Vec<u8> {
+        let sources = self.desktop.monitors().iter().zip(&self.shots).map(|(m, shot)| (m.bounds, shot.pixels()));
+        compose(area, sources)
+    }
+}
+
+fn image(area: &PxRect, pixels: Vec<u8>) -> Bitmap {
+    Bitmap::new(area.width() as u32, area.height() as u32, pixels).expect("a choice is never empty")
+}
+
+/// Puts together the pixels of `area` from pictures that each cover a part of the desktop.
+fn compose<'a>(area: &PxRect, sources: impl Iterator<Item = (PxRect, &'a [u8])>) -> Vec<u8> {
+    let stride = area.width() as usize * 4;
+    let mut pixels = vec![0; stride * area.height() as usize];
+    for (bounds, source) in sources {
+        let Some(shared) = bounds.intersect(area) else { continue };
+        let row = shared.width() as usize * 4;
+        let source_stride = bounds.width() as usize * 4;
+        for y in shared.top..shared.bottom {
+            let from = (y - bounds.top) as usize * source_stride + (shared.left - bounds.left) as usize * 4;
+            let to = (y - area.top) as usize * stride + (shared.left - area.left) as usize * 4;
+            for (out, pixel) in
+                pixels[to..to + row].as_chunks_mut::<4>().0.iter_mut().zip(source[from..from + row].as_chunks::<4>().0)
+            {
+                *out = [pixel[0], pixel[1], pixel[2], 255];
+            }
+        }
+    }
+    pixels
+}
+
+/// Makes what is outside the rounded corners of a window transparent.
+fn round_corners(pixels: &mut [u8], width: usize, radius: f32) {
+    let height = pixels.len() / 4 / width;
+    let reach = (radius.ceil() as usize).min(width / 2).min(height / 2);
+    for y in 0..reach {
+        for x in 0..reach {
+            let (dx, dy) = (radius - (x as f32 + 0.5), radius - (y as f32 + 0.5));
+            if dx <= 0.0 || dy <= 0.0 {
+                continue;
+            }
+            let cover = (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+            for (x, y) in [(x, y), (width - 1 - x, y), (x, height - 1 - y), (width - 1 - x, height - 1 - y)] {
+                let at = (y * width + x) * 4;
+                for value in &mut pixels[at..at + 4] {
+                    *value = (f32::from(*value) * cover).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Where the pointer is, in physical pixels.
+pub fn pointer() -> PxPoint {
+    let mut at = POINT::default();
+    // SAFETY: `at` outlives the call. It stays at the origin when the desktop is locked.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    PxPoint::new(at.x, at.y)
+}
+
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, bounds: *mut RECT, list: LPARAM) -> BOOL {
+        let (mut x, mut y) = (96, 96);
+        // SAFETY: Windows passes a valid rectangle, and `list` is the vector below.
+        unsafe {
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            let list = &mut *(list.0 as *mut Vec<Monitor>);
+            list.push(Monitor { bounds: from_win(&*bounds), scale: x as f32 / 96.0 });
+        }
+        true.into()
+    }
+    let mut list: Vec<Monitor> = Vec::new();
+    // SAFETY: the callback only runs during the call, while `list` is alive.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), LPARAM(&raw mut list as isize)) };
+    list
+}
+
+/// Windows that can be captured, front to back.
+fn windows() -> Vec<WindowArea> {
+    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
+        if let Some(area) = visible_area(window) {
+            // SAFETY: `list` is the vector below.
+            unsafe { (*(list.0 as *mut Vec<WindowArea>)).push(area) };
+        }
+        true.into()
+    }
+    let mut list: Vec<WindowArea> = Vec::new();
+    // SAFETY: the callback only runs during the call, while `list` is alive.
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) };
+    list
+}
+
+/// The part of a window that a person sees, without the invisible borders around it.
+fn visible_area(window: HWND) -> Option<WindowArea> {
+    if window.is_invalid() {
+        return None;
+    }
+    // SAFETY: plain queries. They fail for a window that was closed in the meantime.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+            return None;
+        }
+        // Set for windows on another virtual desktop and for suspended apps.
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
+        let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
+        if cloaked != 0 || style & WS_EX_TRANSPARENT.0 != 0 {
+            return None;
+        }
+        if style & WS_EX_LAYERED.0 != 0 {
+            let (mut alpha, mut flags) = (255, Default::default());
+            let known = GetLayeredWindowAttributes(window, None, Some(&mut alpha), Some(&mut flags)).is_ok();
+            if known && flags.contains(LWA_ALPHA) && alpha == 0 {
+                return None;
+            }
+        }
+        // The desktop is a window too, and it covers every monitor.
+        let mut name = [0u16; 16];
+        let length = GetClassNameW(window, &mut name) as usize;
+        if ["Progman", "WorkerW"].iter().any(|desktop| desktop.encode_utf16().eq(name[..length].iter().copied())) {
+            return None;
+        }
+        let mut bounds = RECT::default();
+        let size = size_of::<RECT>() as u32;
+        DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut bounds).cast(), size).ok()?;
+        let bounds = from_win(&bounds);
+        (!bounds.is_empty()).then_some(WindowArea { id: window.0 as isize, bounds })
+    }
+}
+
+/// Windows 11 rounds framed windows, unless they are maximised or snapped to a side of the screen.
+fn has_round_corners(window: HWND) -> bool {
+    type IsWindowArranged = unsafe extern "system" fn(HWND) -> BOOL;
+    // SAFETY: plain queries. `IsWindowArranged` has the signature that Microsoft documents, and no import library.
+    unsafe {
+        let arranged = GetModuleHandleW(w!("user32.dll"))
+            .ok()
+            .and_then(|user32| GetProcAddress(user32, s!("IsWindowArranged")))
+            .is_some_and(|f| {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWindowArranged>(f)(window).as_bool()
+            });
+        let framed = GetWindowLongW(window, GWL_STYLE) as u32 & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
+        framed && !arranged && !IsZoomed(window).as_bool() && is_windows_11()
+    }
+}
+
+fn is_windows_11() -> bool {
+    windows_build() >= 22_000
+}
+
+/// The build number of Windows.
+pub fn windows_build() -> u32 {
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    type RtlGetVersion = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
+    let mut version = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: `RtlGetVersion` has this documented signature, and `version` carries its own size.
+    unsafe {
+        if let Some(f) = GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| GetProcAddress(m, s!("RtlGetVersion"))) {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, RtlGetVersion>(f)(&mut version);
+        }
+    }
+    version.dwBuildNumber
+}
+
+pub fn from_win(r: &RECT) -> PxRect {
+    PxRect::new(r.left, r.top, r.right, r.bottom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(area: &PxRect, value: u8) -> Vec<u8> {
+        vec![value; area.area() as usize * 4]
+    }
+
+    #[test]
+    fn a_region_across_two_monitors_takes_each_side_from_its_own_monitor() {
+        let (laptop, desk) = (PxRect::new(-4, -1, 0, 3), PxRect::new(0, 0, 4, 2));
+        let (a, b) = (flat(&laptop, 10), flat(&desk, 20));
+        let pixels = compose(&PxRect::new(-1, -1, 1, 1), [(laptop, &a[..]), (desk, &b[..])].into_iter());
+        assert_eq!(pixels, [10, 10, 10, 255, 0, 0, 0, 0, 10, 10, 10, 255, 20, 20, 20, 255]);
+    }
+
+    #[test]
+    fn rounding_only_touches_the_corners() {
+        let mut pixels = vec![255; 40 * 30 * 4];
+        round_corners(&mut pixels, 40, 8.0);
+        let alpha = |x: usize, y: usize| pixels[(y * 40 + x) * 4 + 3];
+        for (x, y) in [(0, 0), (39, 0), (0, 29), (39, 29)] {
+            assert_eq!(alpha(x, y), 0);
+        }
+        for (x, y) in [(8, 0), (0, 8), (20, 15), (31, 29), (4, 4)] {
+            assert_eq!(alpha(x, y), 255);
+        }
+    }
+
+    #[test]
+    fn rounding_survives_windows_smaller_than_the_corners() {
+        let mut pixels = vec![255; 3 * 2 * 4];
+        round_corners(&mut pixels, 3, 20.0);
+        assert_eq!(pixels.len(), 24);
+    }
+}
