@@ -328,6 +328,15 @@ pub struct Cap {
 impl Cap {
     /// Starts the program with `settings`, and waits until it listens to its shortcuts.
     pub fn start(name: &str, settings: &str) -> Self {
+        Self::start_with(name, settings, &[])
+    }
+
+    /// Starts the program as Windows does at sign-in, and waits until it listens to its shortcuts.
+    pub fn start_at_sign_in(name: &str, settings: &str) -> Self {
+        Self::start_with(name, settings, &["--autostart"])
+    }
+
+    fn start_with(name: &str, settings: &str, arguments: &[&str]) -> Self {
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop").join(name);
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).expect("make the folder");
@@ -335,7 +344,8 @@ impl Cap {
         let shortcuts = "capture = \"F20\"\n\"capture.window\" = \"Alt+F20\"\n\"capture.screen\" = \"Ctrl+F20\"";
         let text = format!("welcomed = true\nfolder = \"{shots}\"\n{settings}\n[shortcuts]\n{shortcuts}\n");
         fs::write(folder.join("settings.toml"), text).expect("write the settings");
-        let cap = Self { process: Self::command(&folder).spawn().expect("start the program"), folder };
+        let process = Self::command(&folder).args(arguments).spawn().expect("start the program");
+        let cap = Self { process, folder };
         until("the program takes its shortcut", || (!is_free(F20)).then_some(()));
         cap
     }

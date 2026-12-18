@@ -1,6 +1,6 @@
 //! Starting, stopping and starting again.
 
-use std::fs;
+use std::{fs, thread::sleep, time::Duration};
 
 use crate::driver::*;
 
@@ -90,6 +90,19 @@ fn damaged_settings_are_told_before_a_shortcut_that_does_not_work() {
     let _taken = Taken::new(F20);
     let cap = Cap::start("damaged-taken", "styles = 5\n");
     cap.wait_until_it_says("Some settings could not be read. The old file was kept as settings.damaged.toml.");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn damaged_settings_stay_told_at_sign_in() {
+    let _turn = desktop();
+    let _taken = Taken::new(F20);
+    let cap = Cap::start_at_sign_in("damaged-sign-in", "styles = 5\n");
+    let text = "Some settings could not be read. The old file was kept as settings.damaged.toml.";
+    cap.wait_until_it_says(text);
+    // The shortcuts have had their last try at the start.
+    sleep(Duration::from_secs(6));
+    cap.wait_until_it_says(text);
 }
 
 #[test]

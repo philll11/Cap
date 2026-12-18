@@ -556,8 +556,7 @@ impl App {
         if !self.settings.borrow().welcomed {
             return self.open_welcome();
         }
-        // A message about damaged settings appears only once, while the others come back at the next start.
-        if self.notices.is_open() || self.tell_about_trouble(false) {
+        if self.tell_about_trouble(false) {
             return;
         }
         let text = match self.working_keys(Action::Capture) {
@@ -567,8 +566,12 @@ impl App {
         self.notices.show(Notice { text, ..Notice::default() });
     }
 
-    /// Returns whether there was something to tell.
+    /// Tells why a shortcut does not work, if one does not. Returns whether a message is open.
     fn tell_about_trouble(&self, at_sign_in: bool) -> bool {
+        // A message about damaged settings appears only once, while the others come back at the next start.
+        if self.notices.is_open() {
+            return true;
+        }
         let Settings { shortcuts, took_print_screen, .. } = self.settings();
         // Who left the key with Windows does not need to hear that at every sign-in.
         let is_lost = self.key_owner() == KeyOwner::Windows && (took_print_screen || !at_sign_in);
