@@ -429,7 +429,7 @@ impl App {
                 move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }.message(), editor));
             match folder {
                 Some(folder) => {
-                    files.run(move || report(Some(file.save(&folder, &png).map_err(|e| reason(&e)))));
+                    files.run(move || report(Some(file.save_first(&folder, &png).map_err(|e| reason(&e)))));
                 }
                 None => report(None),
             }
