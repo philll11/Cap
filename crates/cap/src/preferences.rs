@@ -191,6 +191,12 @@ impl Preferences {
                     self.refresh();
                     return result;
                 }
+                let is_escape = keys::pressed(event) == Some(Shortcut::plain(vk::ESCAPE));
+                let is_press = event.state == ElementState::Pressed && !event.repeat;
+                if is_escape && is_press && !self.ui.get_asks_to_reset() {
+                    app.forget_preferences();
+                    return EventResult::PreventDefault;
+                }
             }
             WindowEvent::Focused(true) => {
                 // The person may have closed the program that had the shortcut, or changed the setting of Windows.

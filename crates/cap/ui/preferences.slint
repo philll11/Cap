@@ -49,6 +49,7 @@ component Recorder {
     callback start();
     callback stop();
 
+    forward-focus: scope;
     width: 40px + 15rem;
     height: 13px + 1.5rem;
     accessible-role: AccessibleRole.button;
@@ -318,6 +319,14 @@ export component PreferencesWindow inherits Window {
             }
 
         if root.tab == 1: VerticalLayout {
+                property <bool> asks: root.asks-to-reset;
+                // The question had the keyboard.
+                changed asks => {
+                    if !self.asks {
+                        reset-all.focus();
+                    }
+                }
+
                 scroll := ScrollView {
                     vertical-stretch: 1;
 
@@ -394,6 +403,10 @@ export component PreferencesWindow inherits Window {
                                     icon: @image-url("icons/reset.svg");
                                     name: row.reset-tip;
                                     clicked => {
+                                        // This button, like the others of a row, can disappear with the keyboard.
+                                        if self.shows-focus {
+                                            recorder.focus();
+                                        }
                                         root.reset-row(index);
                                     }
                                 }
@@ -405,7 +418,11 @@ export component PreferencesWindow inherits Window {
                                     icon-side: 16px;
                                     icon: @image-url("icons/remove.svg");
                                     name: "Remove shortcut";
+                                    spoken-name: "Remove shortcut of " + row.name;
                                     clicked => {
+                                        if self.shows-focus {
+                                            recorder.focus();
+                                        }
                                         root.remove-row(index);
                                     }
                                 }
@@ -445,6 +462,9 @@ export component PreferencesWindow inherits Window {
                                 if row.offer != "": Button {
                                     text: row.offer;
                                     clicked => {
+                                        if self.has-focus {
+                                            recorder.focus();
+                                        }
                                         root.accept-offer(index);
                                     }
                                 }
@@ -452,6 +472,9 @@ export component PreferencesWindow inherits Window {
                                 if row.can-dismiss: Button {
                                     text: "Cancel";
                                     clicked => {
+                                        if self.has-focus {
+                                            recorder.focus();
+                                        }
                                         root.dismiss(index);
                                     }
                                 }
@@ -479,7 +502,7 @@ export component PreferencesWindow inherits Window {
                         color: Look.secondary;
                     }
 
-                    Button {
+                    reset-all := Button {
                         text: "Reset all shortcuts";
                         clicked => {
                             root.stop-recording();
