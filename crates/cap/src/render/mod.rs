@@ -16,15 +16,18 @@ use cap_core::{
         Rgb, TEXT_PADDING_RATIO,
     },
 };
-use windows::Win32::Graphics::{
-    Direct2D::{
-        self as d2,
-        Common::{
-            D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
-            D2D1_PIXEL_FORMAT,
+use windows::{
+    Win32::Graphics::{
+        Direct2D::{
+            self as d2,
+            Common::{
+                D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                D2D1_PIXEL_FORMAT,
+            },
         },
+        Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice3},
     },
-    Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+    core::Interface,
 };
 use windows_canvas::{
     Brush, CapStyle, ColorF, DrawingSession, Ellipse, GpuDevice, LineJoin, Path, PathBuilder, Result, RoundedRect,
@@ -59,6 +62,16 @@ impl Renderer {
 
     pub fn device(&self) -> &GpuDevice {
         &self.device
+    }
+
+    /// Gives back the memory of earlier drawings, which the graphics device would keep until the next one.
+    ///
+    /// For when the program goes idle, because the next drawing takes a little longer.
+    pub fn trim(&self) {
+        if let Ok(device) = self.device.d3d_device().cast::<IDXGIDevice3>() {
+            // SAFETY: a plain call. It does not touch anything that is still in use.
+            unsafe { device.Trim() };
+        }
     }
 
     /// The finished image: cropped, with its marks, at the chosen size.

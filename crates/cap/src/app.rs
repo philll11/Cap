@@ -14,7 +14,7 @@ use cap_core::{
     settings::{Loaded, Settings},
     shortcut::{Shortcut, vk},
 };
-use slint::Timer;
+use slint::{Timer, TimerMode};
 use windows::{
     Win32::System::Recovery::{RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart},
     core::{Error, Result, w},
@@ -49,6 +49,8 @@ const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
 const TRAY_FADE: Duration = Duration::from_millis(250);
 /// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
 const LAST_SAVES: Duration = Duration::from_secs(4);
+/// How long nothing has to be captured or closed before the program gives memory back.
+const IDLE: Duration = Duration::from_secs(3);
 /// How long the person gets to press Print Screen before the advice to sign out.
 const KEY_TEST: Duration = Duration::from_secs(10);
 
@@ -90,6 +92,7 @@ pub struct App {
     key_test: Cell<Option<KeyOwner>>,
     /// Quit was chosen, and goes on as soon as the last editor has closed.
     is_quitting: Cell<bool>,
+    idle: Timer,
 }
 
 thread_local!(static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) });
@@ -104,7 +107,11 @@ pub fn app() -> Option<Rc<App>> {
 /// Slint cannot create or close windows from inside a window procedure.
 pub fn later(f: impl FnOnce() + 'static) {
     Timer::single_shot(Duration::ZERO, f);
-    // Wakes the event loop, which otherwise looks at its timers only after the next event.
+    wake();
+}
+
+/// Wakes the event loop, which otherwise looks at new timers only after the next event.
+fn wake() {
     let _ = slint::invoke_from_event_loop(|| {});
 }
 
@@ -186,6 +193,7 @@ impl App {
             about: RefCell::default(),
             key_test: Cell::new(None),
             is_quitting: Cell::new(false),
+            idle: Timer::default(),
         };
         if let Some(text) = problem {
             app.notices.show(Notice { text, is_error: true, ..Notice::default() });
@@ -373,9 +381,11 @@ impl App {
         };
         let renderer = self.renderer.borrow().clone();
         let opened = overlay::open(&renderer, frozen, &hint, |chosen| {
-            if let (Some(app), Some((frozen, choice))) = (app(), chosen) {
+            let Some(app) = app() else { return };
+            if let Some((frozen, choice)) = chosen {
                 app.deliver(frozen.cut(&choice));
             }
+            app.free_memory_when_idle();
         });
         if let Err(error) = opened {
             tracing::error!(%error, "cannot show the overlay");
@@ -430,6 +440,7 @@ impl App {
         }
         let Message { text, is_error, .. } = message;
         let picture = (!is_error).then(|| self.draw(|r| thumbnail(r, &capture.picture.image)).ok()).flatten();
+        self.free_memory_when_idle();
         let edit = move || {
             with(|app| {
                 app.open_editor(capture);
@@ -635,6 +646,7 @@ impl App {
     /// Lets go of an editor that has closed.
     pub fn forget_editor(&self, id: u64) {
         self.editors.borrow_mut().retain(|e| e.id != id);
+        self.free_memory_when_idle();
         if self.is_quitting.get() {
             self.go_on_quitting();
         }
@@ -686,6 +698,18 @@ impl App {
         }
         tracing::warn!("the graphics device was lost");
         Renderer::new().map(|new| self.renderer.replace(Rc::new(new))).is_ok()
+    }
+
+    /// The screens of a capture take a lot of memory, and the program may then wait for hours.
+    fn free_memory_when_idle(&self) {
+        self.idle.start(TimerMode::SingleShot, IDLE, || {
+            with(|app| {
+                if !overlay::is_open() {
+                    app.renderer.borrow().trim();
+                }
+            });
+        });
+        wake();
     }
 
     pub fn clipboard_owner(&self) -> clipboard::Owner {
