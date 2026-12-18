@@ -130,7 +130,7 @@ impl Shortcut {
 
 /// Punctuation keys, whose character differs between keyboard layouts.
 pub const fn is_layout_dependent(key: u16) -> bool {
-    matches!(key, 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+    matches!(key, 0xBA..=0xC2 | 0xDB..=0xDF | 0xE2)
 }
 
 /// Shift, Ctrl, Alt, the Windows keys and the lock keys. They never finish a shortcut.
@@ -150,7 +150,16 @@ fn key_label(key: u16) -> String {
     match NAMED.iter().find(|(_, _, code)| *code == key) {
         Some((_, label, _)) => (*label).to_owned(),
         None if (vk::NUMPAD_0..=vk::NUMPAD_9).contains(&key) => format!("Num {}", key - vk::NUMPAD_0),
-        None => key_token(key),
+        None => plain_name(key).unwrap_or_else(|| format!("Key {key}")),
+    }
+}
+
+/// Letters, digits and function keys, which are called the same on screen and in the settings file.
+fn plain_name(key: u16) -> Option<String> {
+    match key {
+        0x30..=0x39 | 0x41..=0x5A => Some(char::from(key as u8).to_string()),
+        vk::F1..=vk::F24 => Some(format!("F{}", key - vk::F1 + 1)),
+        _ => None,
     }
 }
 
@@ -159,10 +168,8 @@ fn key_token(key: u16) -> String {
         return (*token).to_owned();
     }
     match key {
-        0x30..=0x39 | 0x41..=0x5A => char::from(key as u8).to_string(),
         vk::NUMPAD_0..=vk::NUMPAD_9 => format!("Num{}", key - vk::NUMPAD_0),
-        vk::F1..=vk::F24 => format!("F{}", key - vk::F1 + 1),
-        _ => format!("Vk0x{key:02X}"),
+        _ => plain_name(key).unwrap_or_else(|| format!("Vk0x{key:02X}")),
     }
 }
 
@@ -345,6 +352,17 @@ mod tests {
         assert_eq!(parse("Ctrl+Oem1").caps(typed), ["Ctrl", "é"]);
         assert_eq!(parse("Alt+PrintScreen").caps(typed), ["Alt", "Print Screen"]);
         assert_eq!(parse("Num4").caps(typed), ["Num 4"]);
+        // The key next to the right Shift on Brazilian keyboards.
+        assert_eq!(parse("Vk0xC1").caps(typed), ["é"]);
+    }
+
+    #[test]
+    fn a_key_without_a_name_shows_its_number() {
+        let untyped = |_| None;
+        assert_eq!(parse("Ctrl+Vk0xC1").caps(untyped), ["Ctrl", "Key 193"]);
+        assert_eq!(parse("Menu").caps(untyped), ["Menu"]);
+        assert_eq!(parse("F9").caps(untyped), ["F9"]);
+        assert_eq!(parse("Vk0xC1").to_string(), "Vk0xC1");
     }
 
     #[test]
