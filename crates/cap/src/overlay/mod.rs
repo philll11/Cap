@@ -42,6 +42,7 @@ use crate::{
     capture::Frozen,
     hotkeys,
     render::{Renderer, upload_opaque},
+    windowing,
 };
 use paint::Tag;
 use scene::{Scene, hint_area, scene};
@@ -57,6 +58,8 @@ type Done = Box<dyn FnOnce(Option<(Frozen, Choice)>)>;
 
 struct Pane {
     monitor: Monitor,
+    /// How much larger the person wants text.
+    text: f32,
     chain: SwapChain,
     image: ID2D1Bitmap1,
     hint: (Tag, PxRect),
@@ -102,9 +105,10 @@ pub fn open(
     // SAFETY: a plain query.
     let before = unsafe { GetForegroundWindow() };
     let picker = Picker::new(frozen.desktop.clone(), frozen.windows.clone(), frozen.focused, frozen.pointer);
+    let text = windowing::text_size() / windowing::TEXT;
     let mut panes = Vec::new();
     for (index, monitor) in frozen.desktop.monitors().iter().enumerate() {
-        let mut pane = Pane::new(renderer, *monitor, frozen.shots[index].pixels(), hint)?;
+        let mut pane = Pane::new(renderer, *monitor, frozen.shots[index].pixels(), hint, text)?;
         let first = scene(&picker, index, &pane.hint.1);
         pane.paint(first)?;
         panes.push(pane);
@@ -196,16 +200,22 @@ fn finish(choice: Option<Choice>) {
 }
 
 impl Pane {
-    fn new(renderer: &Renderer, monitor: Monitor, pixels: &[u8], hint: &str) -> windows_canvas::Result<Self> {
+    fn new(
+        renderer: &Renderer,
+        monitor: Monitor,
+        pixels: &[u8],
+        hint: &str,
+        text: f32,
+    ) -> windows_canvas::Result<Self> {
         let bounds = monitor.bounds;
         let (width, height) = (bounds.width() as u32, bounds.height() as u32);
         let window = Window(create_window(&bounds)?);
         // SAFETY: the window outlives the swap chain, as the order of the fields says.
         let mut chain = unsafe { renderer.device().create_swap_chain_for_hwnd(window.0.0, width, height)? };
         let image = upload_opaque(&chain.begin_draw()?, pixels, width, height)?;
-        let tag = Tag::hint(hint, monitor.scale);
+        let tag = Tag::hint(hint, monitor.scale * text, bounds.width() * 9 / 10);
         let place = hint_area(tag.size, &bounds, monitor.scale);
-        Ok(Self { monitor, chain, image, hint: (tag, place), painted: None, window })
+        Ok(Self { monitor, text, chain, image, hint: (tag, place), painted: None, window })
     }
 
     fn paint(&mut self, scene: Scene) -> windows_canvas::Result<()> {
@@ -213,7 +223,8 @@ impl Pane {
             return Ok(());
         }
         let session = self.chain.begin_draw()?;
-        paint::paint(&session, &scene, &self.image, &self.monitor.bounds, self.monitor.scale, &self.hint)?;
+        let Monitor { bounds, scale } = self.monitor;
+        paint::paint(&session, &scene, &self.image, &bounds, scale, self.text, &self.hint)?;
         drop(session);
         if !self.chain.present()? {
             return Err(device_lost_error());
