@@ -117,7 +117,7 @@ Uninstalling leaves both folders in place, so delete them by hand if you want to
 ## Limits
 
 - Colours of HDR screens are not exact.
-- Windows that forbid screenshots, such as some password managers and video players, stay black.
+- Windows that forbid screenshots, such as some password managers and video players, are black or missing in the picture.
 - There is no scrolling capture, video, text recognition or delayed capture.
 
 ## Build it yourself
