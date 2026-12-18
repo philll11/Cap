@@ -397,8 +397,12 @@ impl Editor {
         if so_far.is_none() {
             self.finish_number();
         }
-        // A digit that would make the number too large does not count.
-        let value = so_far.map_or(digit, |d| Some(d.value * 10 + digit).filter(|n| *n <= MAX_START).unwrap_or(d.value));
+        let value = match so_far {
+            Some(d) if d.value * 10 + digit <= MAX_START => d.value * 10 + digit,
+            // The number would be too large.
+            Some(d) => d.value,
+            None => digit,
+        };
         self.digits = Some(Digits { id, value, last: now });
         self.type_number(value, now);
         true
