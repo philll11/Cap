@@ -192,3 +192,24 @@ fn a_late_automatic_save_leaves_the_marks_in_the_file() {
     let saved = decode(&fs::read(file).expect("read the file"));
     assert!(!Board::is_in(&saved, 0, 0), "the file has no mark");
 }
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_copy_that_stays_behind_is_told_after_the_editor_has_closed() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("behind", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    copied_after(before);
+    let editor = cap.editor();
+    press(&[u16::from(b'N')]);
+    click(editor.middle());
+    let _held = HeldClipboard::take();
+    press(&[CTRL, u16::from(b'S')]);
+    press(&[CTRL, u16::from(b'W')]);
+    cap.wait_until_gone("Screenshot");
+    let message = || cap.windows().iter().find_map(|window| window.control("Saved to shots, but not copied"));
+    until("the message", message);
+}

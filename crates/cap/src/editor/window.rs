@@ -804,6 +804,13 @@ impl EditorWindow {
             self.failed_to(message);
         } else if self.failed.get().is_none_or(|last| number > last) {
             self.failed.set(None);
+            // Nobody sees the bottom bar of a hidden window, and the clipboard may still show what the marks hide.
+            if message.is_error
+                && self.is_leaving.get()
+                && let Some(app) = app()
+            {
+                app.complain(&message.text);
+            }
             self.tell(message);
         }
         // Otherwise another one failed in the meantime, and its message matters more.
@@ -835,7 +842,7 @@ impl EditorWindow {
 
     // Closing
 
-    /// Closes the window, or asks first when marks would be lost.
+    /// Closes the window, or asks first when the picture would be lost.
     pub fn request_close(&self) {
         if self.is_leaving.get() {
             return;
@@ -848,7 +855,7 @@ impl EditorWindow {
         }
     }
 
-    /// Whether the marks are copied or saved, or are about to be.
+    /// Whether the picture is copied or saved with its marks, or is about to be.
     fn is_safe(&self) -> bool {
         self.editor.borrow().is_saved() && self.failed.get().is_none()
     }
@@ -866,7 +873,7 @@ impl EditorWindow {
         self.is_leaving.get()
     }
 
-    /// Whether the window can close right now without losing marks.
+    /// Whether the window can close right now without losing the picture.
     pub fn can_close(&self) -> bool {
         self.is_safe() && self.running_jobs.get() == 0
     }
