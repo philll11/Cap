@@ -2,9 +2,9 @@
 
 use crate::{
     action::Tool,
-    document::{Document, Mark, MarkId, Shape, TextMeasure, badge_rect},
+    document::{Document, Mark, MarkId, Shape, TextMeasure, badge_reaches},
     geometry::{Point, Rect},
-    style::BUBBLE_TAIL_RATIO,
+    style::{BADGE_RING, BUBBLE_TAIL_RATIO},
 };
 
 /// A place where a mark can be grabbed to change its form.
@@ -168,7 +168,9 @@ fn in_ellipse(r: &Rect, p: Point) -> bool {
 
 /// The badge painted on top at `p`.
 pub fn badge_at(doc: &Document, p: Point, reach: f32) -> Option<MarkId> {
-    doc.numbers.labels().rev().find(|l| badge_rect(l, doc.scale).inflate(reach).contains(p)).map(|l| l.id)
+    let point = Rect::from_corners(p, p);
+    let reach = BADGE_RING * doc.scale + reach;
+    doc.numbers.labels().rev().find(|l| badge_reaches(l, doc.scale, &point, reach)).map(|l| l.id)
 }
 
 /// The mark painted on top at `p`, among those drawn with `only` if that is given.
@@ -186,7 +188,8 @@ pub fn outline_around(doc: &Document, p: Point) -> Option<MarkId> {
         .iter()
         .rev()
         .filter_map(|m| match &m.shape {
-            Shape::Rectangle(r) | Shape::Ellipse(r) if r.contains(p) => Some((m.id, r.width() * r.height())),
+            Shape::Rectangle(r) if r.contains(p) => Some((m.id, r.width() * r.height())),
+            Shape::Ellipse(r) if in_ellipse(r, p) => Some((m.id, r.width() * r.height())),
             _ => None,
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))

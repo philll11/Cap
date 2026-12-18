@@ -98,7 +98,10 @@ impl Numbers {
             return;
         }
         match self.series.last_mut() {
-            Some(current) if current.badges.is_empty() => current.start = number,
+            Some(current) if current.badges.is_empty() => {
+                current.start = number;
+                self.rejoin(self.series.len() - 1);
+            }
             _ => self.series.push(Series { start: number, color, size, badges: Vec::new() }),
         }
     }
@@ -113,10 +116,22 @@ impl Numbers {
         }
         if b == 0 {
             series.start = number;
+            self.rejoin(s);
         } else {
             let badges = series.badges.split_off(b);
             let tail = Series { start: number, color: series.color, size: series.size, badges };
             self.series.insert(s + 1, tail);
+        }
+    }
+
+    /// Makes a series part of the one before it when it counts on from there with the same look.
+    /// Typing a wrong number and then the right one would otherwise leave a split that nobody can see.
+    fn rejoin(&mut self, s: usize) {
+        let Some([before, series]) = s.checked_sub(1).and_then(|first| self.series.get_mut(first..=s)) else { return };
+        let follows = before.start + before.badges.len() as u32 == series.start;
+        if follows && before.color == series.color && before.size == series.size {
+            before.badges.append(&mut series.badges);
+            self.series.remove(s);
         }
     }
 
@@ -212,6 +227,27 @@ mod tests {
         let mut n = placed(3);
         n.set_number(1, 0);
         assert_eq!(shown(&n), [(1, 0), (2, 1), (3, 2)]);
+    }
+
+    #[test]
+    fn correcting_a_number_makes_the_series_whole_again() {
+        let mut n = placed(4);
+        n.set_number(3, 5);
+        n.set_number(3, 3);
+        n.remove(1);
+        assert_eq!(shown(&n), [(2, 1), (3, 2), (4, 3)]);
+        n.restyle(2, Some(Color::Blue), None);
+        assert!(n.labels().all(|l| l.color == Color::Blue));
+    }
+
+    #[test]
+    fn putting_the_next_number_back_makes_the_series_whole_again() {
+        let mut n = placed(3);
+        n.restart_at(5, Color::Red, Size::Medium);
+        n.restart_at(4, Color::Red, Size::Medium);
+        n.add(Badge { id: 4, center: Point::default() }, Color::Red, Size::Medium);
+        n.remove(2);
+        assert_eq!(shown(&n), [(1, 1), (3, 2), (4, 3)]);
     }
 
     #[test]

@@ -49,6 +49,12 @@ impl<T: PartialEq, K: PartialEq> History<T, K> {
         }
         let joins = matches!((&self.burst, &kind), (Some((last, at)), Some(new))
             if last == new && now.saturating_sub(*at) <= BURST);
+        if joins && let Some(before) = self.undo.pop_if(|before| before.state == state) {
+            // The burst ended where it began, for example after a nudge there and back.
+            self.current = before;
+            self.burst = None;
+            return true;
+        }
         self.last_revision += 1;
         let previous = std::mem::replace(&mut self.current, Entry { state, revision: self.last_revision });
         if !joins {
@@ -129,6 +135,20 @@ mod tests {
             seen.push(*h.current());
         }
         assert_eq!(seen, [5, 4, 3, 0]);
+    }
+
+    #[test]
+    fn a_burst_that_cancels_itself_out_leaves_nothing() {
+        let mut h = History::new(0);
+        h.commit(1, None, ms(0));
+        h.mark_saved();
+        h.commit(2, Some("nudge"), ms(100));
+        assert!(h.commit(1, Some("nudge"), ms(200)));
+        assert!(h.is_saved());
+        h.commit(2, Some("nudge"), ms(300));
+        assert!(h.undo() && *h.current() == 1);
+        assert!(h.undo() && *h.current() == 0);
+        assert!(!h.undo());
     }
 
     #[test]

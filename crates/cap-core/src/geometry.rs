@@ -74,6 +74,11 @@ impl PxRect {
         }
     }
 
+    /// Grows every side by `by` pixels.
+    pub const fn inflate(&self, by: i32) -> Self {
+        Self::new(self.left - by, self.top - by, self.right + by, self.bottom + by)
+    }
+
     pub const fn offset(&self, dx: i32, dy: i32) -> Self {
         Self { left: self.left + dx, top: self.top + dy, right: self.right + dx, bottom: self.bottom + dy }
     }
@@ -108,6 +113,11 @@ impl Desktop {
 
     pub fn bounds(&self) -> PxRect {
         self.monitors.iter().skip(1).fold(self.monitors[0].bounds, |all, m| all.union(&m.bounds))
+    }
+
+    /// The smallest box around the parts of `area` that are on a monitor, or `None` when no part is.
+    pub fn visible_part(&self, area: &PxRect) -> Option<PxRect> {
+        self.monitors.iter().filter_map(|m| m.bounds.intersect(area)).reduce(|all, part| all.union(&part))
     }
 
     /// The monitor that shows `p`, or the closest one when `p` lies in a gap.

@@ -59,6 +59,7 @@ enum Gesture {
     Reshape {
         id: MarkId,
         handle: Handle,
+        start: Point,
     },
     Crop {
         start: Point,
@@ -78,6 +79,15 @@ enum CropPart {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Typing {
     id: MarkId,
+}
+
+/// Digits that are being typed as the number of a badge.
+#[derive(Clone, Copy, Debug)]
+struct Digits {
+    id: MarkId,
+    value: u32,
+    first: Duration,
+    last: Duration,
 }
 
 /// What the options strip shows. Only what the tool or the selected mark can use.
@@ -128,7 +138,7 @@ pub struct Editor {
     selection: Option<MarkId>,
     crop_frame: PxRect,
     hover: Option<Pointer>,
-    digits: Option<(MarkId, u32, Duration)>,
+    digits: Option<Digits>,
     styles: Styles,
     last_id: MarkId,
 }
@@ -189,7 +199,7 @@ impl Editor {
     // Tools
 
     pub fn set_tool(&mut self, tool: Tool, measure: &dyn TextMeasure, now: Duration) {
-        self.finish(measure, now);
+        self.settle(measure, now);
         if tool == self.tool {
             return;
         }
@@ -207,15 +217,22 @@ impl Editor {
     }
 
     /// Ends whatever is in progress and keeps it.
+    ///
+    /// That includes a crop frame, because it usually hides something that should not be in the copy.
     pub fn finish(&mut self, measure: &dyn TextMeasure, now: Duration) {
-        if self.typing.is_some() {
-            self.finish_text(now);
+        self.settle(measure, now);
+        if self.crop_frame != self.document().crop {
+            self.apply_crop(measure, now);
         }
+    }
+
+    /// Ends and keeps a gesture and a text. A release can start a text, so the gesture goes first.
+    fn settle(&mut self, measure: &dyn TextMeasure, now: Duration) {
         if let Some(pointer) = self.hover.filter(|_| self.gesture != Gesture::None) {
             self.released(pointer, measure, now);
         }
         self.gesture = Gesture::None;
-        self.draft = None;
+        self.finish_text(now);
     }
 
     /// Ends whatever is in progress and forgets it.
@@ -286,7 +303,8 @@ impl Editor {
 
     /// Changes the selected mark, or the series the next badge joins.
     fn restyle(&mut self, color: Option<Color>, size: Option<Size>, now: Duration) {
-        let mut changed = self.view().clone();
+        let is_typing = self.typing.is_some();
+        let mut changed = if is_typing { self.view().clone() } else { self.document().clone() };
         match self.selection {
             Some(id) => {
                 changed.numbers.restyle(id, color, size);
@@ -298,7 +316,7 @@ impl Editor {
             None if self.tool == Tool::Number => changed.numbers.restyle_current(color, size),
             None => return,
         }
-        if self.draft.is_some() {
+        if is_typing {
             self.draft = Some(changed);
         } else {
             self.history.commit(changed, None, now);
@@ -315,6 +333,7 @@ impl Editor {
 
     /// Changes the number of the selected badge, or the number of the next one.
     pub fn set_number(&mut self, number: u32, now: Duration) {
+        self.finish_text(now);
         let mut changed = self.document().clone();
         let step = match self.selected_badge() {
             Some(id) => {
@@ -336,12 +355,13 @@ impl Editor {
         let Some(id) = self.selected_badge() else { return false };
         let so_far = self
             .digits
-            .filter(|(of, _, at)| *of == id && now.saturating_sub(*at) <= TYPING_PAUSE)
-            .map(|(_, value, _)| value * 10 + digit)
-            .filter(|value| *value <= MAX_START);
-        let value = so_far.unwrap_or(digit);
-        self.digits = Some((id, value, now));
-        self.set_number(value, now);
+            .filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE)
+            .map(|d| Digits { value: d.value * 10 + digit, last: now, ..d })
+            .filter(|d| d.value <= MAX_START);
+        let digits = so_far.unwrap_or(Digits { id, value: digit, first: now, last: now });
+        self.digits = Some(digits);
+        // Every digit of a number counts from the first one, so that undo takes them back together.
+        self.set_number(digits.value, digits.first);
         true
     }
 
@@ -378,11 +398,19 @@ impl Editor {
 
     // Pointer
 
+    /// `None` when the pointer left the canvas.
     pub fn hovered(&mut self, pointer: Option<Pointer>) {
-        self.hover = pointer;
+        // During a gesture, `moved` keeps track of the pointer, also outside the canvas.
+        if self.gesture == Gesture::None {
+            self.hover = pointer;
+        }
     }
 
     pub fn pressed(&mut self, pointer: Pointer, measure: &dyn TextMeasure, now: Duration) {
+        // The last release got lost, for example because the screen was locked during a drag.
+        if self.gesture != Gesture::None {
+            self.settle(measure, now);
+        }
         self.hover = Some(pointer);
         self.history.end_burst();
         self.digits = None;
@@ -402,7 +430,7 @@ impl Editor {
         let Pointer { at, unit, .. } = pointer;
         if let Some(handle) = self.selected_handle(pointer) {
             if let Some(id) = self.selection {
-                self.gesture = Gesture::Reshape { id, handle };
+                self.gesture = Gesture::Reshape { id, handle, start: at };
             }
             return;
         }
@@ -467,23 +495,42 @@ impl Editor {
             Gesture::Move { id, start, moved } => {
                 *moved |= start.distance(at) >= CLICK_DISTANCE * unit;
                 if *moved {
-                    let mut draft = self.document().clone();
-                    draft.move_by(*id, at.x - start.x, at.y - start.y);
-                    self.draft = Some(draft);
+                    self.draft = Some(self.with_moved(*id, at.x - start.x, at.y - start.y));
                 }
             }
-            Gesture::Reshape { id, handle } => {
+            Gesture::Reshape { id, handle, start } => {
                 let mut draft = self.document().clone();
-                if let Some(mark) = draft.mark_mut(*id) {
-                    hit_test::drag_handle(mark, *handle, inside, shift);
+                // A press next to the handle keeps that distance, so nothing jumps.
+                if let Some(mark) = draft.mark_mut(*id)
+                    && let Some((_, from)) = hit_test::handles(mark).into_iter().find(|(h, _)| h == handle)
+                    && at != *start
+                {
+                    let to = clamped(from.offset(at.x - start.x, at.y - start.y), &crop);
+                    hit_test::drag_handle(mark, *handle, to, shift);
                 }
                 self.draft = Some(draft);
             }
             Gesture::Crop { start, before, part } => {
-                self.crop_frame = dragged_frame(*part, before, &crop, *start, at, shift);
+                self.crop_frame = dragged_frame(*part, before, &crop, *start, pointer);
             }
         }
         self.gesture = gesture;
+    }
+
+    /// The document with one mark moved. Badges stay on the image, where a hidden one would still take a number.
+    fn with_moved(&self, id: MarkId, dx: f32, dy: f32) -> Document {
+        let mut doc = self.document().clone();
+        let (mut dx, mut dy) = (dx, dy);
+        if let Some(Label { center, .. }) = doc.numbers.get(id) {
+            // A crop can leave the middle of a badge just outside. It may stay there, but not go further.
+            let along =
+                |from: f32, by: f32, low: f32, high: f32| (from + by).clamp(low.min(from), high.max(from)) - from;
+            let area = Rect::from(doc.crop);
+            dx = along(center.x, dx, area.left, area.right);
+            dy = along(center.y, dy, area.top, area.bottom);
+        }
+        doc.move_by(id, dx, dy);
+        doc
     }
 
     /// The shape between two points, for the tools that draw by dragging.
@@ -498,6 +545,11 @@ impl Editor {
     ) -> Option<Shape> {
         let straight = if shift { to.snapped_to_45(start) } else { to };
         let area = Rect::from_corners(start, if shift { to.squared_with(start) } else { to });
+        // A level swipe along a line of text would leave a mark that nobody can see.
+        let is_flat = area.width() < 1.0 || area.height() < 1.0;
+        if is_flat && matches!(self.tool, Tool::Highlight | Tool::Obfuscate) {
+            return None;
+        }
         Some(match self.tool {
             Tool::Arrow => Shape::Arrow { from: start, to: straight },
             Tool::Line => Shape::Line { from: start, to: straight },
@@ -545,7 +597,9 @@ impl Editor {
                     self.edit_text(id);
                 }
             }
-            Gesture::Reshape { .. } => self.commit_draft(None, now),
+            Gesture::Reshape { .. } => {
+                self.commit_draft(None, now);
+            }
         }
     }
 
@@ -560,8 +614,7 @@ impl Editor {
             }
             Tool::Bubble => {
                 if self.draft.is_none() {
-                    let scale = self.document().scale;
-                    let beside = clamped(start.offset(60.0 * scale, -60.0 * scale), &self.document().crop);
+                    let beside = self.beside(start, measure);
                     let shape = self.shape(start, beside, pointer.shift, id, &[], measure);
                     self.draft = shape.map(|shape| self.with_mark(id, shape));
                 }
@@ -575,19 +628,35 @@ impl Editor {
         }
     }
 
-    fn commit_draft(&mut self, step: Option<Step>, now: Duration) {
-        if let Some(draft) = self.draft.take() {
-            self.history.commit(draft, step, now);
-        }
+    /// Where a speech bubble goes that points at `tip`: above and to the right, or where there is room.
+    fn beside(&self, tip: Point, measure: &dyn TextMeasure) -> Point {
+        let doc = self.document();
+        let away = 60.0 * doc.scale;
+        let along = |tip: f32, away: f32, half: f32, low: f32, high: f32| {
+            let (low, high) = (low + half, high - half);
+            let at = if (low..=high).contains(&(tip + away)) { tip + away } else { tip - away };
+            // Not `clamp`, because the image can be smaller than the box.
+            at.min(high).max(low)
+        };
+        let corner = self.centred_box(Point::default(), measure);
+        let area = Rect::from(doc.crop);
+        Point::new(
+            along(tip.x, away, -corner.x, area.left, area.right),
+            along(tip.y, -away, -corner.y, area.top, area.bottom),
+        )
+    }
+
+    /// Returns whether anything changed.
+    fn commit_draft(&mut self, step: Option<Step>, now: Duration) -> bool {
+        self.draft.take().is_some_and(|draft| self.history.commit(draft, step, now))
     }
 
     /// Opens a text or speech bubble under the pointer, whatever the tool.
     pub fn double_clicked(&mut self, pointer: Pointer, measure: &dyn TextMeasure) {
-        if self.tool != Tool::Select || self.typing.is_some() {
-            return;
-        }
-        let reach = GRAB_DISTANCE * pointer.unit;
-        if let Some(id) = hit_test::mark_at(self.document(), pointer.at, reach, None, measure) {
+        if self.tool == Tool::Select
+            && self.typing.is_none()
+            && let Some(id) = self.target(pointer.at, pointer.unit, measure)
+        {
             self.edit_text(id);
         }
     }
@@ -623,9 +692,9 @@ impl Editor {
         }
     }
 
-    /// Keeps the typed text. A mark without any text disappears.
-    pub fn finish_text(&mut self, now: Duration) {
-        let Some(Typing { id }) = self.typing.take() else { return };
+    /// Keeps the typed text. A mark without any text disappears. Returns whether anything changed.
+    pub fn finish_text(&mut self, now: Duration) -> bool {
+        let Some(Typing { id }) = self.typing.take() else { return false };
         let empty = |m: &Mark| matches!(&m.shape, Shape::Text { text, .. } | Shape::Bubble { text, .. } if text.trim().is_empty());
         if let Some(draft) = &mut self.draft
             && draft.mark(id).is_some_and(empty)
@@ -633,7 +702,7 @@ impl Editor {
             draft.remove(id);
             self.selection = None;
         }
-        self.commit_draft(None, now);
+        self.commit_draft(None, now)
     }
 
     // Crop and resize
@@ -661,14 +730,13 @@ impl Editor {
     }
 
     pub fn apply_crop(&mut self, measure: &dyn TextMeasure, now: Duration) {
-        if self.tool != Tool::Crop {
-            return;
+        if self.tool == Tool::Crop {
+            self.settle(measure, now);
+            let mut doc = self.document().clone();
+            doc.crop_to(self.crop_frame, measure);
+            self.history.commit(doc, None, now);
+            self.leave_tool();
         }
-        self.gesture = Gesture::None;
-        let mut doc = self.document().clone();
-        doc.crop_to(self.crop_frame, measure);
-        self.history.commit(doc, None, now);
-        self.leave_tool();
     }
 
     /// The width that shows the capture as large as it was on its monitor, when that differs from its pixels.
@@ -678,12 +746,14 @@ impl Editor {
     }
 
     pub fn resize_to_width(&mut self, width: u32, now: Duration) {
+        self.finish_text(now);
         let mut doc = self.document().clone();
         doc.resize_to_width(width);
         self.history.commit(doc, Some(Step::Resize), now);
     }
 
     pub fn resize_to_height(&mut self, height: u32, now: Duration) {
+        self.finish_text(now);
         let mut doc = self.document().clone();
         doc.resize_to_height(height);
         self.history.commit(doc, Some(Step::Resize), now);
@@ -692,12 +762,16 @@ impl Editor {
     // Commands
 
     pub fn undo(&mut self) {
-        if self.draft.is_some() || self.gesture != Gesture::None {
+        if self.gesture != Gesture::None {
             self.abandon();
-        } else {
-            self.history.undo();
-            self.after_time_travel();
+            return;
         }
+        // Typed text becomes a step first, so that Redo can bring it back.
+        if self.typing.is_some() && !self.finish_text(Duration::ZERO) {
+            return;
+        }
+        self.history.undo();
+        self.after_time_travel();
     }
 
     pub fn redo(&mut self) {
@@ -743,9 +817,7 @@ impl Editor {
     /// Moves the selected mark by whole image pixels.
     pub fn nudge(&mut self, dx: f32, dy: f32, now: Duration) -> bool {
         let Some(id) = self.selection.filter(|_| self.draft.is_none()) else { return false };
-        let mut doc = self.document().clone();
-        doc.move_by(id, dx, dy);
-        self.history.commit(doc, Some(Step::Nudge(id)), now)
+        self.history.commit(self.with_moved(id, dx, dy), Some(Step::Nudge(id)), now)
     }
 
     // What the canvas draws around the selection
@@ -843,7 +915,8 @@ fn side_at(frame: &Rect, p: Point, reach: f32) -> Option<Edge> {
     (edge != Edge { x: 0, y: 0 }).then_some(edge)
 }
 
-fn dragged_frame(part: CropPart, before: &PxRect, all: &PxRect, start: Point, at: Point, square: bool) -> PxRect {
+fn dragged_frame(part: CropPart, before: &PxRect, all: &PxRect, start: Point, to: Pointer) -> PxRect {
+    let Pointer { at, shift: square, unit } = to;
     let whole = |r: Rect| {
         let (left, top) = (r.left.round() as i32, r.top.round() as i32);
         let area =
@@ -852,10 +925,15 @@ fn dragged_frame(part: CropPart, before: &PxRect, all: &PxRect, start: Point, at
     };
     let at_inside = clamped(at, all);
     match part {
-        CropPart::Edge(edge) => whole(edge.drag(&Rect::from(*before), at_inside, square)),
+        CropPart::Edge(_) if at == start => *before,
+        CropPart::Edge(edge) => {
+            let frame = Rect::from(*before);
+            let to = edge.position(&frame).offset(at.x - start.x, at.y - start.y);
+            whole(edge.drag(&frame, clamped(to, all), square))
+        }
         CropPart::New => {
             let start = clamped(start, all);
-            if start.distance(at_inside) < 1.0 {
+            if start.distance(at_inside) < (CLICK_DISTANCE * unit).max(1.0) {
                 return *before;
             }
             let to = if square { clamped(at_inside.squared_with(start), all) } else { at_inside };
@@ -871,348 +949,6 @@ fn dragged_frame(part: CropPart, before: &PxRect, all: &PxRect, start: Point, at
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::document::tests::{FixedWidth, blank};
-
-    const T0: Duration = Duration::ZERO;
-    const M: &FixedWidth = &FixedWidth;
-
-    fn editor(tool: Tool) -> Editor {
-        let mut e = Editor::new(blank(1000, 800, 1.0), Styles::default());
-        e.set_tool(tool, M, T0);
-        e
-    }
-
-    fn pointer(x: f32, y: f32) -> Pointer {
-        Pointer { at: Point::new(x, y), shift: false, unit: 1.0 }
-    }
-
-    fn click(e: &mut Editor, x: f32, y: f32) {
-        e.pressed(pointer(x, y), M, T0);
-        e.released(pointer(x, y), M, T0);
-    }
-
-    fn drag(e: &mut Editor, from: (f32, f32), to: (f32, f32)) {
-        e.pressed(pointer(from.0, from.1), M, T0);
-        e.moved(pointer((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0), M);
-        e.released(pointer(to.0, to.1), M, T0);
-    }
-
-    fn numbers(e: &Editor) -> Vec<(f32, u32)> {
-        e.view().numbers.labels().map(|l| (l.center.x, l.number)).collect()
-    }
-
-    #[test]
-    fn clicking_drops_the_next_number() {
-        let mut e = editor(Tool::Number);
-        for x in [100.0, 200.0, 300.0, 400.0] {
-            click(&mut e, x, 100.0);
-        }
-        assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (300.0, 3), (400.0, 4)]);
-        assert_eq!(e.options().number, Some(NumberField::Next(5)));
-    }
-
-    #[test]
-    fn deleting_a_number_closes_the_gap_and_undo_brings_it_back() {
-        let mut e = editor(Tool::Number);
-        for x in [100.0, 200.0, 300.0, 400.0] {
-            click(&mut e, x, 100.0);
-        }
-        click(&mut e, 200.0, 100.0);
-        e.delete(T0);
-        assert_eq!(numbers(&e), [(100.0, 1), (300.0, 2), (400.0, 3)]);
-        e.undo();
-        assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (300.0, 3), (400.0, 4)]);
-        for _ in 0..4 {
-            e.undo();
-        }
-        assert!(numbers(&e).is_empty());
-        for _ in 0..4 {
-            e.redo();
-        }
-        assert_eq!(numbers(&e).len(), 4);
-    }
-
-    #[test]
-    fn a_pressed_number_follows_the_pointer_and_lands_on_release() {
-        let mut e = editor(Tool::Number);
-        e.pressed(pointer(100.0, 100.0), M, T0);
-        e.moved(pointer(150.0, 120.0), M);
-        assert!(e.is_placing());
-        assert_eq!(e.ghost().map(|g| (g.center.x, g.number)), Some((150.0, 1)));
-        e.released(pointer(160.0, 120.0), M, T0);
-        assert_eq!(numbers(&e), [(160.0, 1)]);
-    }
-
-    #[test]
-    fn pressing_a_number_moves_it_instead_of_stacking_another() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        drag(&mut e, (105.0, 100.0), (305.0, 200.0));
-        assert_eq!(numbers(&e), [(300.0, 1)]);
-    }
-
-    #[test]
-    fn the_ghost_hides_over_a_badge_and_outside_the_image() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        e.hovered(Some(pointer(300.0, 300.0)));
-        assert_eq!(e.ghost().map(|g| g.number), Some(2));
-        e.hovered(Some(pointer(100.0, 100.0)));
-        assert_eq!(e.ghost(), None);
-        e.hovered(Some(pointer(-5.0, 100.0)));
-        assert_eq!(e.ghost(), None);
-        e.hovered(None);
-        assert_eq!(e.ghost(), None);
-    }
-
-    #[test]
-    fn digits_set_the_number_of_the_selected_badge() {
-        let mut e = editor(Tool::Number);
-        assert!(!e.type_digit(4, T0));
-        click(&mut e, 100.0, 100.0);
-        click(&mut e, 200.0, 100.0);
-        assert!(!e.type_digit(4, T0), "a new badge is not selected, so digits must not change it");
-        click(&mut e, 100.0, 100.0);
-        assert!(e.type_digit(1, T0));
-        assert!(e.type_digit(2, Duration::from_millis(400)));
-        assert_eq!(numbers(&e), [(100.0, 12), (200.0, 13)]);
-        assert!(e.type_digit(7, Duration::from_secs(9)));
-        assert_eq!(numbers(&e), [(100.0, 7), (200.0, 8)]);
-    }
-
-    #[test]
-    fn the_next_number_field_restarts() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        click(&mut e, 200.0, 100.0);
-        e.set_number(1, T0);
-        click(&mut e, 300.0, 100.0);
-        assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (300.0, 1)]);
-    }
-
-    #[test]
-    fn a_colour_changes_the_current_series_while_numbering() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        e.set_color(Color::Blue, T0);
-        click(&mut e, 200.0, 100.0);
-        assert!(e.view().numbers.labels().all(|l| l.color == Color::Blue));
-        assert_eq!(e.styles().color, Color::Blue);
-    }
-
-    #[test]
-    fn a_drawn_arrow_stays_selected_and_can_be_adjusted() {
-        let mut e = editor(Tool::Arrow);
-        drag(&mut e, (100.0, 100.0), (300.0, 200.0));
-        assert_eq!(e.selection_handles().len(), 2);
-        drag(&mut e, (300.0, 200.0), (400.0, 250.0));
-        assert_eq!(e.document().marks.len(), 1);
-        let Shape::Arrow { from, to } = e.document().marks[0].shape else { panic!() };
-        assert_eq!((from, to), (Point::new(100.0, 100.0), Point::new(400.0, 250.0)));
-    }
-
-    #[test]
-    fn a_click_with_a_drawing_tool_leaves_nothing_behind() {
-        for tool in
-            [Tool::Arrow, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Pen, Tool::Highlight, Tool::Obfuscate]
-        {
-            let mut e = editor(tool);
-            click(&mut e, 100.0, 100.0);
-            assert!(!e.document().has_marks(), "{}", tool.name());
-            assert!(!e.can_undo(), "{}", tool.name());
-        }
-    }
-
-    #[test]
-    fn every_drawing_tool_leaves_one_mark_and_one_undo_step() {
-        for tool in
-            [Tool::Arrow, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Pen, Tool::Highlight, Tool::Obfuscate]
-        {
-            let mut e = editor(tool);
-            drag(&mut e, (100.0, 100.0), (300.0, 200.0));
-            assert_eq!(e.document().marks.len(), 1, "{}", tool.name());
-            assert_eq!(hit_test::tool_for(&e.document().marks[0].shape), tool);
-            e.undo();
-            assert!(!e.document().has_marks());
-        }
-    }
-
-    #[test]
-    fn a_drawing_tool_draws_over_marks_of_another_kind() {
-        let mut e = editor(Tool::Rectangle);
-        drag(&mut e, (100.0, 100.0), (300.0, 300.0));
-        e.set_tool(Tool::Arrow, M, T0);
-        drag(&mut e, (100.0, 200.0), (250.0, 250.0));
-        assert_eq!(e.document().marks.len(), 2);
-    }
-
-    #[test]
-    fn select_takes_hold_of_anything_numbers_first() {
-        let mut e = editor(Tool::Rectangle);
-        drag(&mut e, (100.0, 100.0), (300.0, 300.0));
-        e.set_tool(Tool::Number, M, T0);
-        click(&mut e, 100.0, 200.0);
-        e.set_tool(Tool::Select, M, T0);
-        click(&mut e, 100.0, 200.0);
-        assert!(matches!(e.options().number, Some(NumberField::Selected(1))));
-        click(&mut e, 200.0, 200.0);
-        assert_eq!(e.options().number, None);
-        assert_eq!(e.selection_handles().len(), 8);
-        click(&mut e, 600.0, 600.0);
-        assert!(e.selection_handles().is_empty());
-        assert_eq!(e.options(), Options::default());
-    }
-
-    #[test]
-    fn text_is_typed_kept_and_edited_again() {
-        let mut e = editor(Tool::Text);
-        click(&mut e, 100.0, 100.0);
-        assert!(e.typing().is_some());
-        e.set_text("Hello");
-        assert!(!e.is_saved());
-        click(&mut e, 500.0, 500.0);
-        assert!(e.typing().is_none(), "a click outside only ends the text");
-        assert_eq!(e.document().marks.len(), 1);
-        click(&mut e, 110.0, 100.0);
-        assert!(e.typing().is_some(), "a click with the Text tool opens the text again");
-        e.set_text("Bye");
-        e.finish_text(T0);
-        e.undo();
-        assert!(matches!(&e.document().marks[0].shape, Shape::Text { text, .. } if text == "Hello"));
-    }
-
-    #[test]
-    fn empty_text_disappears_without_an_undo_step() {
-        let mut e = editor(Tool::Text);
-        click(&mut e, 100.0, 100.0);
-        e.set_text("  \n ");
-        e.finish_text(T0);
-        assert!(!e.document().has_marks());
-        assert!(!e.can_undo());
-    }
-
-    #[test]
-    fn a_bubble_points_at_the_press_and_types_at_the_release() {
-        let mut e = editor(Tool::Bubble);
-        drag(&mut e, (100.0, 400.0), (300.0, 200.0));
-        e.set_text("Look");
-        e.finish_text(T0);
-        let mark = &e.document().marks[0];
-        let Shape::Bubble { tip, .. } = mark.shape else { panic!() };
-        assert_eq!(tip, Point::new(100.0, 400.0));
-        assert!(mark.text_box(1.0, M).unwrap().contains(Point::new(300.0, 200.0)));
-    }
-
-    #[test]
-    fn a_bubble_also_works_with_a_click() {
-        let mut e = editor(Tool::Bubble);
-        click(&mut e, 100.0, 400.0);
-        e.set_text("Look");
-        e.finish_text(T0);
-        assert_eq!(e.document().marks.len(), 1);
-    }
-
-    #[test]
-    fn cropping_is_one_step_and_returns_to_the_last_tool() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        click(&mut e, 700.0, 500.0);
-        e.set_tool(Tool::Crop, M, T0);
-        assert_eq!(e.crop_frame(), Some(PxRect::new(0, 0, 1000, 800)));
-        drag(&mut e, (500.0, 300.0), (900.0, 700.0));
-        assert_eq!(e.crop_frame(), Some(PxRect::new(500, 300, 900, 700)));
-        e.apply_crop(M, T0);
-        assert_eq!(e.tool(), Tool::Number);
-        assert_eq!(numbers(&e), [(700.0, 1)]);
-        assert_eq!(e.document().output_size(), (400, 400));
-        e.undo();
-        assert_eq!(numbers(&e), [(100.0, 1), (700.0, 2)]);
-        assert_eq!(e.document().output_size(), (1000, 800));
-    }
-
-    #[test]
-    fn the_crop_frame_can_be_moved_and_never_leaves_the_image() {
-        let mut e = editor(Tool::Crop);
-        drag(&mut e, (500.0, 300.0), (900.0, 700.0));
-        drag(&mut e, (700.0, 500.0), (2000.0, 400.0));
-        assert_eq!(e.crop_frame(), Some(PxRect::new(600, 200, 1000, 600)));
-        drag(&mut e, (600.0, 300.0), (-500.0, 300.0));
-        assert_eq!(e.crop_frame(), Some(PxRect::new(0, 200, 1000, 600)));
-    }
-
-    #[test]
-    fn escape_steps_back_one_level_at_a_time() {
-        let mut e = editor(Tool::Arrow);
-        drag(&mut e, (100.0, 100.0), (300.0, 200.0));
-        e.pressed(pointer(500.0, 500.0), M, T0);
-        e.moved(pointer(600.0, 600.0), M);
-        assert_eq!(e.escape(T0), Escape::SteppedBack);
-        assert_eq!(e.view().marks.len(), 1);
-        e.set_tool(Tool::Crop, M, T0);
-        assert_eq!(e.escape(T0), Escape::SteppedBack);
-        assert_eq!(e.tool(), Tool::Arrow);
-        assert_eq!(e.escape(T0), Escape::Close);
-    }
-
-    #[test]
-    fn escape_keeps_typed_text() {
-        let mut e = editor(Tool::Text);
-        click(&mut e, 100.0, 100.0);
-        e.set_text("Kept");
-        assert_eq!(e.escape(T0), Escape::SteppedBack);
-        assert_eq!(e.document().marks.len(), 1);
-    }
-
-    #[test]
-    fn changing_the_tool_keeps_an_unfinished_text() {
-        let mut e = editor(Tool::Text);
-        click(&mut e, 100.0, 100.0);
-        e.set_text("Kept");
-        e.set_tool(Tool::Number, M, T0);
-        assert_eq!(e.document().marks.len(), 1);
-        assert!(e.typing().is_none());
-    }
-
-    #[test]
-    fn quick_nudges_are_one_step() {
-        let mut e = editor(Tool::Rectangle);
-        drag(&mut e, (100.0, 100.0), (300.0, 300.0));
-        for i in 0..5 {
-            assert!(e.nudge(1.0, 0.0, Duration::from_millis(i * 50)));
-        }
-        e.undo();
-        assert!(matches!(e.document().marks[0].shape, Shape::Rectangle(r) if r.left == 100.0));
-        assert!(e.document().has_marks());
-    }
-
-    #[test]
-    fn a_duplicate_of_a_number_gets_the_next_number() {
-        let mut e = editor(Tool::Number);
-        click(&mut e, 100.0, 100.0);
-        click(&mut e, 200.0, 100.0);
-        click(&mut e, 100.0, 100.0);
-        e.duplicate(T0);
-        assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (112.0, 3)]);
-    }
-
-    #[test]
-    fn a_fresh_capture_counts_as_saved() {
-        let mut e = editor(Tool::Number);
-        assert!(e.is_saved());
-        click(&mut e, 100.0, 100.0);
-        assert!(!e.is_saved());
-        e.mark_saved();
-        assert!(e.is_saved());
-    }
-
-    #[test]
-    fn marks_from_a_scaled_monitor_offer_their_size_on_screen() {
-        let mut e = Editor::new(blank(1000, 500, 2.5), Styles::default());
-        assert_eq!(e.width_on_screen(), Some(400));
-        e.resize_to_width(400, T0);
-        assert_eq!(e.document().output_size(), (400, 200));
-        assert_eq!(editor(Tool::Number).width_on_screen(), None);
-    }
-}
+mod properties;
+#[cfg(test)]
+mod tests;

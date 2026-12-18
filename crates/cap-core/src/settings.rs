@@ -11,22 +11,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     action::{Action, Scope, Tool},
-    shortcut::Shortcut,
+    shortcut::{Shortcut, Verdict, check},
     style::{Color, Size},
 };
 
 /// What happens with a new capture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct AfterCapture {
     pub open_editor: bool,
     pub copy: bool,
     pub save: bool,
+    /// Entries of a newer version, kept so that going back and forth loses nothing.
+    #[serde(flatten)]
+    unknown: toml::Table,
 }
 
 impl Default for AfterCapture {
     fn default() -> Self {
-        Self { open_editor: true, copy: true, save: false }
+        Self { open_editor: true, copy: true, save: false, unknown: toml::Table::new() }
     }
 }
 
@@ -38,7 +41,7 @@ impl AfterCapture {
 }
 
 /// The colours and sizes the next marks get.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Styles {
     /// The last tool that left a mark.
@@ -47,11 +50,20 @@ pub struct Styles {
     pub color: Color,
     pub highlight: Color,
     sizes: BTreeMap<String, Size>,
+    /// As in `AfterCapture`.
+    #[serde(flatten)]
+    unknown: toml::Table,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Self { tool: Tool::Number, color: Color::Red, highlight: Color::Yellow, sizes: BTreeMap::new() }
+        Self {
+            tool: Tool::Number,
+            color: Color::Red,
+            highlight: Color::Yellow,
+            sizes: BTreeMap::new(),
+            unknown: toml::Table::new(),
+        }
     }
 }
 
@@ -87,15 +99,22 @@ pub struct Shortcuts {
 impl Shortcuts {
     /// The shortcut of an action, or `None` when it has none.
     pub fn get(&self, action: Action) -> Option<Shortcut> {
-        match self.changed.get(action.id()).map(String::as_str) {
-            Some("") => None,
-            Some(text) => text.parse().ok().or_else(|| self.free_default(action)),
-            None => self.free_default(action),
+        if self.changed.get(action.id()).is_some_and(String::is_empty) {
+            return None;
         }
+        self.chosen(action).or_else(|| self.free_default(action))
+    }
+
+    /// The shortcut in the settings, unless it cannot be read or would break something.
+    fn chosen(&self, action: Action) -> Option<Shortcut> {
+        let shortcut = self.changed.get(action.id())?.parse().ok()?;
+        (!matches!(check(shortcut, action.scope()), Verdict::Refuse(_))).then_some(shortcut)
     }
 
     pub fn set(&mut self, action: Action, shortcut: Option<Shortcut>) {
-        if shortcut == action.default_shortcut() {
+        let shortcut = shortcut.map(Shortcut::normalised);
+        // A default that another action holds must be stored, or this action would end up without keys.
+        if shortcut == action.default_shortcut() && shortcut == self.free_default(action) {
             self.changed.remove(action.id());
         } else {
             self.changed.insert(action.id().to_owned(), shortcut.map(|s| s.to_string()).unwrap_or_default());
@@ -113,6 +132,7 @@ impl Shortcuts {
 
     /// The other action that already answers to `shortcut`. A global shortcut also works in the editor.
     pub fn conflict(&self, action: Action, shortcut: Shortcut) -> Option<Action> {
+        let shortcut = shortcut.normalised();
         Action::all().find(|other| {
             *other != action
                 && (other.scope() == action.scope()
@@ -131,9 +151,7 @@ impl Shortcuts {
     /// A default does not count when the person already gave those keys to another action.
     fn free_default(&self, action: Action) -> Option<Shortcut> {
         let default = action.default_shortcut()?;
-        let taken = Action::all()
-            .filter(|other| *other != action)
-            .any(|other| self.changed.get(other.id()).and_then(|text| text.parse::<Shortcut>().ok()) == Some(default));
+        let taken = Action::all().filter(|other| *other != action).any(|other| self.chosen(other) == Some(default));
         (!taken).then_some(default)
     }
 }
@@ -179,7 +197,8 @@ impl Default for Settings {
 pub enum Loaded {
     /// The file was read, or did not exist yet.
     Fine(Settings),
-    /// The file could not be understood. It was kept under this name.
+    /// A part of the file, or all of it, could not be understood. The original was kept under this name.
+    /// The settings hold every entry that could be read.
     Damaged { settings: Settings, kept_as: PathBuf },
     /// The file exists but could not be read. Saving now could destroy good settings.
     Unreadable { settings: Settings, error: io::Error },
@@ -196,11 +215,22 @@ impl Settings {
         let parsed = text.as_deref().and_then(|t| toml::from_str::<Self>(t.trim_start_matches('\u{feff}')).ok());
         match parsed {
             Some(settings) => Loaded::Fine(settings),
-            None => match set_aside(path) {
-                Ok(kept_as) => Loaded::Damaged { settings: Self::default(), kept_as },
-                Err(error) => Loaded::Unreadable { settings: Self::default(), error },
-            },
+            None => {
+                let file = text.and_then(|t| t.trim_start_matches('\u{feff}').parse().ok());
+                let settings = file.map(Self::salvage).unwrap_or_default();
+                // Saved at once, because the next start finds no file under the old name.
+                match set_aside(path).and_then(|kept_as| settings.save(path).map(|()| kept_as)) {
+                    Ok(kept_as) => Loaded::Damaged { settings, kept_as },
+                    Err(error) => Loaded::Unreadable { settings, error },
+                }
+            }
         }
+    }
+
+    /// Leaves out the entries that this version cannot read, such as a colour that a newer version added.
+    fn salvage(file: toml::Table) -> Self {
+        let read = |table: &toml::Table| toml::from_str::<Self>(&toml::to_string(table).ok()?).ok();
+        read(&readable(file, &|table| read(table).is_some())).unwrap_or_default()
     }
 
     /// Replaces the file in one step, so a crash leaves either the old or the new settings.
@@ -216,6 +246,28 @@ impl Settings {
         drop(file);
         fs::rename(&temporary, path)
     }
+}
+
+/// Keeps every entry of `table`, or of a table inside it, that `fits` accepts next to the ones before it.
+fn readable(table: toml::Table, fits: &dyn Fn(&toml::Table) -> bool) -> toml::Table {
+    let mut kept = toml::Table::new();
+    for (key, value) in table {
+        let with = |value: toml::Value| {
+            let mut with = kept.clone();
+            with.insert(key.clone(), value);
+            with
+        };
+        let mut attempt = with(value.clone());
+        if let toml::Value::Table(inner) = value
+            && !fits(&attempt)
+        {
+            attempt = with(readable(inner, &|inner| fits(&with(inner.clone().into()))).into());
+        }
+        if fits(&attempt) {
+            kept = attempt;
+        }
+    }
+    kept
 }
 
 fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -294,11 +346,30 @@ mod tests {
     }
 
     #[test]
+    fn one_unreadable_entry_does_not_cost_the_others() {
+        let folder = Folder::new("partly");
+        let text = "welcomed = true\nfolder = \"D:/Shots\"\nsince = 2026-12-18\n\
+            [after-capture]\nopen-editor = false\nsave = \"yes\"\n\
+            [styles]\ncolor = \"ultraviolet\"\nhighlight = \"green\"\n\
+            [shortcuts]\nedit.redo = \"Ctrl+R\"\n\"edit.undo\" = \"Ctrl+U\"\n";
+        fs::write(folder.file(), text).unwrap();
+        let Loaded::Damaged { settings, kept_as } = Settings::load(&folder.file()) else { panic!() };
+        assert_eq!(fs::read_to_string(kept_as).unwrap(), text);
+        assert!(settings.welcomed && !settings.after_capture.open_editor && !settings.after_capture.save);
+        assert_eq!(settings.folder, Some("D:/Shots".into()));
+        assert_eq!((settings.styles.color, settings.styles.highlight), (Color::Red, Color::Green));
+        assert_eq!(settings.shortcuts.get(Action::Undo), Some(shortcut("Ctrl+U")));
+        assert!(settings.unknown.contains_key("since"));
+        assert_eq!(read(&folder.file()), settings);
+    }
+
+    #[test]
     fn entries_of_a_newer_version_are_kept() {
         let folder = Folder::new("newer");
         fs::write(
             folder.file(),
-            "version = 7\nsparkles = true\n[shortcuts]\n\"capture.moon\" = \"Ctrl+M\"\n[galaxy]\nstars = 3\n",
+            "version = 7\nsparkles = true\n[shortcuts]\n\"capture.moon\" = \"Ctrl+M\"\n[galaxy]\nstars = 3\n\
+             [after-capture]\nupload = true\n[styles]\nshadow = 2\n",
         )
         .unwrap();
         let mut settings = read(&folder.file());
@@ -306,7 +377,14 @@ mod tests {
         settings.shortcuts.reset_all();
         settings.save(&folder.file()).unwrap();
         let text = fs::read_to_string(folder.file()).unwrap();
-        for kept in ["version = 7", "sparkles = true", "\"capture.moon\" = \"Ctrl+M\"", "stars = 3"] {
+        for kept in [
+            "version = 7",
+            "sparkles = true",
+            "\"capture.moon\" = \"Ctrl+M\"",
+            "stars = 3",
+            "upload = true",
+            "shadow = 2",
+        ] {
             assert!(text.contains(kept), "{kept} is missing from:\n{text}");
         }
     }
@@ -318,6 +396,35 @@ mod tests {
         s.changed.insert("edit.redo".into(), "Ctrl+R".into());
         assert_eq!(s.get(Action::Undo), Action::Undo.default_shortcut());
         assert_eq!(s.get(Action::Redo), Some(shortcut("Ctrl+R")));
+    }
+
+    #[test]
+    fn keys_that_would_break_something_are_ignored() {
+        let mut s = Shortcuts::default();
+        s.changed.insert("tool.arrow".into(), "Enter".into());
+        s.changed.insert("capture".into(), "N".into());
+        assert_eq!(s.editor_action(shortcut("Enter")), None);
+        assert_eq!(s.get(Action::Capture), Action::Capture.default_shortcut());
+        assert_eq!(s.get(Action::Tool(Tool::Number)), Some(shortcut("N")));
+    }
+
+    #[test]
+    fn a_default_that_another_action_holds_can_still_be_chosen() {
+        let (arrow, number) = (Action::Tool(Tool::Arrow), Action::Tool(Tool::Number));
+        let mut s = Shortcuts::default();
+        s.set(arrow, Some(shortcut("N")));
+        s.set(number, Some(shortcut("Q")));
+        s.set(number, number.default_shortcut());
+        assert_eq!(s.get(number), Some(shortcut("N")));
+        assert_eq!(s.conflict(number, shortcut("N")), Some(arrow));
+    }
+
+    #[test]
+    fn ctrl_pause_is_found_under_the_code_that_the_keyboard_sends() {
+        let mut s = Shortcuts::default();
+        s.set(Action::CaptureWindow, Some(shortcut("Ctrl+Pause")));
+        let sent = Shortcut::ctrl(crate::shortcut::vk::CANCEL);
+        assert_eq!(s.conflict(Action::CaptureScreen, sent), Some(Action::CaptureWindow));
     }
 
     #[test]

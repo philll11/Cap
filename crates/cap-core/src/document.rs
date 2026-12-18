@@ -161,6 +161,16 @@ pub fn badge_rect(label: &Label, scale: f32) -> Rect {
     Rect::around(label.center, diameter * (1.0 + 0.34 * extra_digits), diameter)
 }
 
+/// Whether the painted shape of a badge comes closer than `reach` to `area`.
+pub fn badge_reaches(label: &Label, scale: f32, area: &Rect, reach: f32) -> bool {
+    let pill = badge_rect(label, scale);
+    let (radius, half) = (pill.height() / 2.0, (pill.width() - pill.height()) / 2.0);
+    let Point { x, y } = label.center;
+    let dx = (area.left - (x + half)).max(x - half - area.right).max(0.0);
+    let dy = (area.top - y).max(y - area.bottom).max(0.0);
+    dx.hypot(dy) < radius + reach
+}
+
 /// The state that undo goes back to. Cloning is cheap, because the image is shared.
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -169,8 +179,8 @@ pub struct Document {
     pub scale: f32,
     /// The part of the image that is kept. Marks stay in coordinates of the whole image.
     pub crop: PxRect,
-    /// Width of the saved image when it was resized.
-    pub resized_width: Option<u32>,
+    /// Size of the saved image as a share of the crop, when it was resized.
+    resized: Option<f64>,
     pub marks: Vec<Mark>,
     pub numbers: Numbers,
 }
@@ -180,7 +190,7 @@ impl PartialEq for Document {
         Arc::ptr_eq(&self.image, &other.image)
             && self.scale == other.scale
             && self.crop == other.crop
-            && self.resized_width == other.resized_width
+            && self.output_size() == other.output_size()
             && self.marks == other.marks
             && self.numbers == other.numbers
     }
@@ -189,43 +199,39 @@ impl PartialEq for Document {
 impl Document {
     pub fn new(image: Arc<Bitmap>, scale: f32) -> Self {
         let crop = image.bounds();
-        Self { image, scale, crop, resized_width: None, marks: Vec::new(), numbers: Numbers::default() }
+        Self { image, scale, crop, resized: None, marks: Vec::new(), numbers: Numbers::default() }
     }
 
     /// Width and height of the saved image.
     pub fn output_size(&self) -> (u32, u32) {
-        let (w, h) = (self.crop.width() as u32, self.crop.height() as u32);
-        match self.resized_width {
-            Some(width) => (width, side_for(width, w, h)),
-            None => (w, h),
-        }
+        let side = |pixels: i32| ((f64::from(pixels) * self.resized.unwrap_or(1.0)).round() as u32).max(1);
+        (side(self.crop.width()), side(self.crop.height()))
     }
 
     /// Changes the width of the saved image. The height follows.
     pub fn resize_to_width(&mut self, width: u32) {
-        let (w, h) = (self.crop.width() as u32, self.crop.height() as u32);
-        let widest = if h > w { side_for(MAX_SIDE, h, w) } else { MAX_SIDE };
-        let width = width.clamp(1, widest);
-        self.resized_width = (width != w).then_some(width);
+        self.resize_by(f64::from(width.max(1)) / f64::from(self.crop.width()));
     }
 
     /// Changes the height of the saved image. The width follows.
     pub fn resize_to_height(&mut self, height: u32) {
-        let (w, h) = (self.crop.width() as u32, self.crop.height() as u32);
-        self.resize_to_width(side_for(height.clamp(1, MAX_SIDE), h, w));
+        self.resize_by(f64::from(height.max(1)) / f64::from(self.crop.height()));
+    }
+
+    fn resize_by(&mut self, factor: f64) {
+        let largest = f64::from(MAX_SIDE) / f64::from(self.crop.width().max(self.crop.height()));
+        // The original size stays available for a capture that is itself over the limit.
+        let factor = factor.min(if factor < 1.0 { largest } else { largest.max(1.0) });
+        self.resized = (factor != 1.0).then_some(factor);
     }
 
     /// Keeps only `area`. Marks completely outside it disappear, and the numbers close up.
     pub fn crop_to(&mut self, area: PxRect, measure: &dyn TextMeasure) {
         let Some(area) = area.intersect(&self.crop) else { return };
-        if let Some(width) = self.resized_width {
-            let width = side_for(width, self.crop.width() as u32, area.width() as u32);
-            self.resized_width = (width != area.width() as u32).then_some(width);
-        }
         self.crop = area;
         let (kept, scale) = (Rect::from(area), self.scale);
         self.marks.retain(|m| m.painted_bounds(scale, measure).overlaps(&kept));
-        self.numbers.retain(|l| badge_rect(l, scale).overlaps(&kept));
+        self.numbers.retain(|l| badge_reaches(l, scale, &kept, 0.0));
     }
 
     pub fn mark(&self, id: MarkId) -> Option<&Mark> {
@@ -282,11 +288,6 @@ impl Document {
         damage.extend(new.iter().filter(|l| !old.contains(l)).map(badge));
         Some(damage)
     }
-}
-
-/// Scales `other` by `side / from`, rounded and at least 1.
-fn side_for(side: u32, from: u32, other: u32) -> u32 {
-    ((f64::from(side) * f64::from(other) / f64::from(from)).round() as u32).max(1)
 }
 
 /// Whether the marks present in both lists appear in the same order.
@@ -349,7 +350,18 @@ pub(crate) mod tests {
         d.crop_to(PxRect::new(0, 0, 100, 200), &FixedWidth);
         assert_eq!(d.output_size(), (50, 100));
         d.resize_to_height(200);
-        assert_eq!(d.resized_width, None);
+        assert_eq!(d.resized, None);
+    }
+
+    #[test]
+    fn the_typed_side_is_exact_and_a_crop_keeps_the_scale() {
+        let mut d = blank(390, 844, 1.0);
+        d.resize_to_height(800);
+        assert_eq!(d.output_size(), (370, 800));
+        let mut d = blank(1000, 1000, 1.0);
+        d.resize_to_width(500);
+        d.crop_to(PxRect::new(0, 0, 25, 1000), &FixedWidth);
+        assert_eq!(d.output_size().1, 500);
     }
 
     #[test]
@@ -360,6 +372,28 @@ pub(crate) mod tests {
         assert!(w <= MAX_SIDE && h <= MAX_SIDE, "{w} x {h}");
         d.resize_to_width(0);
         assert_eq!(d.output_size(), (1, 10));
+        let mut d = blank(1000, 1500, 1.0);
+        d.resize_to_height(MAX_SIDE);
+        assert_eq!(d.output_size().1, MAX_SIDE);
+    }
+
+    #[test]
+    fn a_capture_over_the_limit_can_go_back_to_its_own_size() {
+        let mut d = blank(17_280, 10, 1.0);
+        d.resize_to_width(8_640);
+        d.resize_to_width(17_280);
+        assert_eq!(d.output_size(), (17_280, 10));
+    }
+
+    #[test]
+    fn a_badge_beside_the_corner_of_a_crop_does_not_keep_its_number() {
+        let mut d = blank(400, 400, 1.0);
+        for (id, x) in [(1, 300.0), (2, 100.0), (3, 350.0)] {
+            d.numbers.add(Badge { id, center: Point::new(x, 100.0) }, Color::Red, Size::Medium);
+        }
+        // The corner lies inside the square around badge 2, but outside the circle.
+        d.crop_to(PxRect::new(113, 113, 400, 400), &FixedWidth);
+        assert_eq!(d.numbers.labels().map(|l| (l.id, l.number)).collect::<Vec<_>>(), [(1, 1), (3, 2)]);
     }
 
     #[test]

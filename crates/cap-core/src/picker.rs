@@ -31,7 +31,7 @@ pub enum Choice {
 pub enum Reply {
     Nothing,
     Redraw,
-    /// Put the pointer here. The move comes back as an ordinary pointer event.
+    /// Redraw, and put the pointer here.
     MovePointer(PxPoint),
     Capture(Choice),
     Cancel,
@@ -75,8 +75,7 @@ pub struct Picker {
 impl Picker {
     /// `windows` must be ordered front to back.
     pub fn new(desktop: Desktop, windows: Vec<WindowArea>, focused: Option<WindowArea>, pointer: PxPoint) -> Self {
-        let all = desktop.bounds();
-        let visible = |w: WindowArea| w.bounds.intersect(&all).map(|bounds| WindowArea { bounds, ..w });
+        let visible = |w: WindowArea| desktop.visible_part(&w.bounds).map(|bounds| WindowArea { bounds, ..w });
         let windows = windows.into_iter().filter_map(visible).collect();
         let focused = focused.and_then(visible);
         let state = if focused.is_some() { State::Ready { start: pointer } } else { State::Hover };
@@ -170,7 +169,7 @@ impl Picker {
             Key::Arrow { dx, dy } => {
                 self.precise = true;
                 let to = self.desktop.clamp(PxPoint::new(self.pointer.x + dx, self.pointer.y + dy));
-                if to == self.pointer { Reply::Redraw } else { Reply::MovePointer(to) }
+                if self.pointer_moved(to) == Reply::Nothing { Reply::Redraw } else { Reply::MovePointer(to) }
             }
             Key::Space { down } => {
                 self.space_held = down;
@@ -198,7 +197,7 @@ impl Picker {
     fn region(&self, anchor: PxPoint) -> PxRect {
         let dragged = PxRect::spanning(anchor, self.pointer);
         // Moving the rectangle with Space can push a part of it off the desktop.
-        dragged.intersect(&self.desktop.bounds()).unwrap_or(dragged)
+        self.desktop.visible_part(&dragged).unwrap_or(dragged)
     }
 }
 
@@ -288,10 +287,27 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_sticks_out_is_cut_at_the_edge_of_the_desktop() {
+    fn a_window_that_sticks_out_is_cut_at_the_edge_of_its_monitor() {
         let mut p = picker();
         p.pointer_moved(at(2100, 1100));
-        assert_eq!(p.highlighted(), PxRect::new(2000, 1000, 2560, 1926));
+        assert_eq!(p.highlighted(), PxRect::new(2000, 1000, 2560, 1440));
+    }
+
+    #[test]
+    fn a_focused_window_outside_every_monitor_is_not_offered() {
+        let hidden = WindowArea { id: 4, bounds: PxRect::new(100, 1500, 400, 1800) };
+        let p = Picker::new(mixed_desktop(), vec![hidden], Some(hidden), at(120, 120));
+        assert_eq!(p.choice(), Choice::Screen(0));
+    }
+
+    #[test]
+    fn a_region_moved_below_the_shorter_monitor_is_cut_there() {
+        let mut p = picker();
+        p.pressed(at(1200, 1400));
+        p.pointer_moved(at(1300, 1000));
+        p.key(Key::Space { down: true });
+        p.pointer_moved(at(1300, 1300));
+        assert_eq!(p.highlighted(), PxRect::new(1200, 1300, 1301, 1440));
     }
 
     #[test]
@@ -306,6 +322,7 @@ mod tests {
         let mut p = picker();
         assert_eq!(p.key(Key::Arrow { dx: 1, dy: 0 }), Reply::MovePointer(at(121, 120)));
         assert!(p.shows_magnifier());
-        assert_eq!(p.pointer_moved(at(121, 120)), Reply::Redraw);
+        assert_eq!(p.key(Key::Arrow { dx: 0, dy: -1 }), Reply::MovePointer(at(121, 119)));
+        assert_eq!(p.pointer(), at(121, 119));
     }
 }
