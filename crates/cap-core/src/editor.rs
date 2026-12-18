@@ -78,9 +78,11 @@ enum CropPart {
 }
 
 /// Text that is being typed. The mark itself is part of `view()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Typing {
     id: MarkId,
+    /// The box around the text when typing started. It grows from here.
+    start: Rect,
 }
 
 /// Digits that are being typed as the number of a badge.
@@ -308,24 +310,31 @@ impl Editor {
         self.restyle(Some(color), None, now);
     }
 
-    pub fn set_size(&mut self, size: Size, now: Duration) {
+    pub fn set_size(&mut self, size: Size, measure: &dyn TextMeasure, now: Duration) {
         self.styles.set_size(self.selected_tool().unwrap_or(self.tool), size);
-        self.restyle(None, Some(size), now);
+        self.restyle(None, Some((size, measure)), now);
     }
 
-    /// Changes the selected mark, or the series the next badge joins.
-    fn restyle(&mut self, color: Option<Color>, size: Option<Size>, now: Duration) {
+    /// Changes the selected mark, or the series the next badge joins. A text in another size can need another place.
+    fn restyle(&mut self, color: Option<Color>, size: Option<(Size, &dyn TextMeasure)>, now: Duration) {
         let is_typing = self.typing.is_some();
         let mut changed = if is_typing { self.view().clone() } else { self.document().clone() };
         match self.selection {
             Some(id) => {
-                changed.numbers.restyle(id, color, size);
+                changed.numbers.restyle(id, color, size.map(|(size, _)| size));
+                let (image, scale) = (Rect::from(changed.crop), changed.scale);
                 if let Some(mark) = changed.mark_mut(id) {
                     mark.color = color.unwrap_or(mark.color);
-                    mark.size = size.unwrap_or(mark.size);
+                    if let Some((size, measure)) = size {
+                        let start = self.typing.map(|t| t.start).or_else(|| mark.text_box(scale, measure));
+                        mark.size = size;
+                        if let Some(start) = start {
+                            mark.place_text(&start, &image, scale, measure);
+                        }
+                    }
                 }
             }
-            None if self.tool == Tool::Number => changed.numbers.restyle_current(color, size),
+            None if self.tool == Tool::Number => changed.numbers.restyle_current(color, size.map(|(size, _)| size)),
             None => return,
         }
         if is_typing {
@@ -510,7 +519,7 @@ impl Editor {
                 } else {
                     self.shape(*start, inside, shift, *id, points, measure)
                 };
-                self.draft = shape.map(|shape| self.with_mark(*id, shape));
+                self.draft = shape.map(|shape| self.with_mark(*id, shape, measure));
             }
             Gesture::Move { id, start, moved } => {
                 *moved |= start.distance(at) >= CLICK_DISTANCE * unit;
@@ -581,10 +590,13 @@ impl Editor {
         (!is_invisible(&shape)).then_some(shape)
     }
 
-    fn with_mark(&self, id: MarkId, shape: Shape) -> Document {
+    /// The document with a new mark. A text starts with its whole box on the image.
+    fn with_mark(&self, id: MarkId, shape: Shape, measure: &dyn TextMeasure) -> Document {
         let tool = hit_test::tool_for(&shape);
         let mut doc = self.document().clone();
-        doc.marks.push(Mark { id, shape, color: self.styles.color(tool), size: self.styles.size(tool) });
+        let mut mark = Mark { id, shape, color: self.styles.color(tool), size: self.styles.size(tool) };
+        mark.move_text_into(&doc.crop.into(), doc.scale, measure);
+        doc.marks.push(mark);
         doc
     }
 
@@ -612,7 +624,7 @@ impl Editor {
                 if moved {
                     self.commit_draft(None, now);
                 } else if matches!(self.tool, Tool::Text | Tool::Bubble) {
-                    self.edit_text(id);
+                    self.edit_text(id, measure);
                 }
             }
             Gesture::Reshape { .. } => {
@@ -627,16 +639,16 @@ impl Editor {
                 let font = self.styles.size(Tool::Text).font() * self.document().scale;
                 // The first letter appears where the person clicked.
                 let origin = start.offset(-font * TEXT_PADDING_RATIO, -font * (0.5 + TEXT_PADDING_RATIO));
-                self.draft = Some(self.with_mark(id, Shape::Text { origin, text: String::new() }));
-                self.start_typing(id);
+                self.draft = Some(self.with_mark(id, Shape::Text { origin, text: String::new() }, measure));
+                self.start_typing(id, measure);
             }
             Tool::Bubble => {
                 if self.draft.is_none() {
                     let beside = self.beside(start, measure);
                     let shape = self.shape(start, beside, pointer.shift, id, &[], measure);
-                    self.draft = shape.map(|shape| self.with_mark(id, shape));
+                    self.draft = shape.map(|shape| self.with_mark(id, shape, measure));
                 }
-                self.start_typing(id);
+                self.start_typing(id, measure);
             }
             _ if self.draft.is_some() => {
                 self.commit_draft(None, now);
@@ -652,10 +664,7 @@ impl Editor {
         let doc = self.document();
         let away = 60.0 * doc.scale;
         let along = |tip: f32, away: f32, half: f32, low: f32, high: f32| {
-            let (low, high) = (low + half, high - half);
-            let at = if (low..=high).contains(&(tip + away)) { tip + away } else { tip - away };
-            // Not `clamp`, because the image can be smaller than the box.
-            at.min(high).max(low)
+            if (low + half..=high - half).contains(&(tip + away)) { tip + away } else { tip - away }
         };
         let corner = self.centred_box(Point::default(), measure);
         let area = Rect::from(doc.crop);
@@ -676,7 +685,7 @@ impl Editor {
             && self.typing.is_none()
             && let Some(id) = self.target(pointer.at, pointer.unit, measure)
         {
-            self.edit_text(id);
+            self.edit_text(id, measure);
         }
     }
 
@@ -687,33 +696,36 @@ impl Editor {
         self.typing.and_then(|t| self.view().mark(t.id))
     }
 
-    fn start_typing(&mut self, id: MarkId) {
+    fn start_typing(&mut self, id: MarkId, measure: &dyn TextMeasure) {
+        let doc = self.view();
+        let Some(start) = doc.mark(id).and_then(|m| m.text_box(doc.scale, measure)) else { return };
         self.gesture = Gesture::None;
-        self.typing = Some(Typing { id });
+        self.typing = Some(Typing { id, start });
         self.selection = Some(id);
     }
 
-    fn edit_text(&mut self, id: MarkId) {
+    fn edit_text(&mut self, id: MarkId, measure: &dyn TextMeasure) {
         let is_text =
             self.document().mark(id).is_some_and(|m| matches!(m.shape, Shape::Text { .. } | Shape::Bubble { .. }));
         if is_text {
             self.draft = Some(self.document().clone());
-            self.start_typing(id);
+            self.start_typing(id, measure);
         }
     }
 
-    pub fn set_text(&mut self, new: &str) {
-        let Some(Typing { id }) = self.typing else { return };
-        if let Some(Shape::Text { text, .. } | Shape::Bubble { text, .. }) =
-            self.draft.as_mut().and_then(|d| d.mark_mut(id)).map(|m| &mut m.shape)
-        {
+    pub fn set_text(&mut self, new: &str, measure: &dyn TextMeasure) {
+        let (Some(Typing { id, start }), Some(draft)) = (self.typing, &mut self.draft) else { return };
+        let (image, scale) = (Rect::from(draft.crop), draft.scale);
+        let Some(mark) = draft.mark_mut(id) else { return };
+        if let Shape::Text { text, .. } | Shape::Bubble { text, .. } = &mut mark.shape {
             new.clone_into(text);
         }
+        mark.place_text(&start, &image, scale, measure);
     }
 
     /// Keeps the typed text. A mark without any text disappears. Returns whether anything changed.
     pub fn finish_text(&mut self, now: Duration) -> bool {
-        let Some(Typing { id }) = self.typing.take() else { return false };
+        let Some(Typing { id, .. }) = self.typing.take() else { return false };
         if let Some(draft) = &mut self.draft
             && draft.mark(id).is_some_and(Mark::is_empty_text)
         {

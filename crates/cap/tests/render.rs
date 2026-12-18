@@ -52,7 +52,7 @@ impl Script {
         self.editor.set_tool(Tool::Select, &MarkText, Duration::ZERO);
         self.editor.set_tool(tool, &MarkText, Duration::ZERO);
         self.editor.set_color(color, Duration::ZERO);
-        self.editor.set_size(size, Duration::ZERO);
+        self.editor.set_size(size, &MarkText, Duration::ZERO);
         self
     }
 
@@ -73,7 +73,7 @@ impl Script {
     }
 
     fn write(&mut self, text: &str) -> &mut Self {
-        self.editor.set_text(text);
+        self.editor.set_text(text, &MarkText);
         self.editor.finish_text(Duration::ZERO);
         self
     }

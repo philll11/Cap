@@ -173,7 +173,7 @@ impl EditorWindow {
         }
         on!(on_choose_tool, |w, index| w.choose_tool(Tool::ALL[index as usize]));
         on!(on_choose_color, |w, index| w.change(|e, now| e.set_color(Color::ALL[index as usize], now)));
-        on!(on_choose_size, |w, index| w.change(|e, now| e.set_size(Size::ALL[index as usize], now)));
+        on!(on_choose_size, |w, index| w.change(|e, now| e.set_size(Size::ALL[index as usize], &MarkText, now)));
         on!(on_number_typed, |w, text| w.number_typed(&text));
         on!(on_width_typed, |w, text| w.length_typed(&text, Editor::type_width));
         on!(on_height_typed, |w, text| w.length_typed(&text, Editor::type_height));
@@ -669,7 +669,7 @@ impl EditorWindow {
         }
         self.caret.set(Caret { at, anchor, visible: true });
         self.blink.restart();
-        self.editor.borrow_mut().set_text(&text);
+        self.editor.borrow_mut().set_text(&text, &MarkText);
         self.refresh();
     }
 

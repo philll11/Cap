@@ -107,6 +107,37 @@ impl Mark {
         Some(Rect::from_corners(*origin, far))
     }
 
+    /// Moves the box around a text as little as needed to lie in `area`. The tip of a speech bubble stays.
+    pub fn move_text_into(&mut self, area: &Rect, scale: f32, measure: &dyn TextMeasure) {
+        if let Some(text_box) = self.text_box(scale, measure) {
+            self.put_text_at(&text_box.moved_into(area));
+        }
+    }
+
+    /// Gives a text its place after its box changed size. `before` is the box as it was.
+    ///
+    /// A text grows to the right and down until it meets the edge of `image`, and from there the other way. The box of
+    /// a speech bubble also keeps the side that faces the tip, so that it does not cover what the tip points at.
+    pub fn place_text(&mut self, before: &Rect, image: &Rect, scale: f32, measure: &dyn TextMeasure) {
+        // Always from the same place, so that typing something and deleting it again changes nothing.
+        self.put_text_at(before);
+        let Some(now) = self.text_box(scale, measure) else { return };
+        let (wider, higher) = (now.width() - before.width(), now.height() - before.height());
+        let (dx, dy) = match &self.shape {
+            Shape::Bubble { tip, .. } if tip.y > before.bottom => (0.0, -higher),
+            Shape::Bubble { tip, .. } if tip.x > before.right && tip.y >= before.top => (-wider, 0.0),
+            _ => (0.0, 0.0),
+        };
+        // A text that was partly outside the image may stay there.
+        self.put_text_at(&now.offset(dx, dy).moved_into(&image.union(before)));
+    }
+
+    fn put_text_at(&mut self, place: &Rect) {
+        if let Shape::Text { origin, .. } | Shape::Bubble { origin, .. } = &mut self.shape {
+            *origin = Point::new(place.left, place.top);
+        }
+    }
+
     /// The area this mark can paint, including line width.
     pub fn painted_bounds(&self, scale: f32, measure: &dyn TextMeasure) -> Rect {
         let stroke = self.size.stroke() * scale;
