@@ -81,6 +81,8 @@ fn a_window_that_comes_to_the_front_keeps_the_keyboard() {
     cap.freeze();
     assert!(cap.start_again("--preferences"));
     let preferences = cap.window("Preferences");
+    // The answer comes after everything that the change of the focus sets off.
+    cap.lets_the_session_end();
     // Right after the key press, the frozen screen does not go away by itself when it loses the keyboard.
     if cap.is_frozen() {
         press(&[ESC]);
@@ -120,7 +122,8 @@ fn a_picture_that_could_not_be_copied_is_not_thrown_away() {
     until("the question", || editor.control("Discard"));
     drop(held);
     let before = copies();
-    editor.click_on("Copy and close");
+    // The first answer, which the toolbar has a button for as well.
+    press(&[ENTER]);
     let copied = copied_after(before);
     assert!(Board::is_in(&copied, 0, 0), "the picture is not what was on the screen");
     cap.wait_until_gone("Screenshot");
