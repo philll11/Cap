@@ -753,12 +753,27 @@ impl EditorWindow {
         });
     }
 
+    /// Writes the file, and then puts the same picture on the clipboard if an older version of it is still there.
+    /// Otherwise a paste would show what the marks hide.
     fn write(&self, write: impl FnOnce(&SavedFile, &[u8]) -> std::io::Result<PathBuf> + Send + 'static) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        let (job, file) = (self.begin_job(), self.capture.file.clone());
+        let (job, owner, capture) = (self.begin_job(), app.clipboard_owner(), self.capture.clone());
         app.save_in_background(
-            move || write(&file, &png::encode(&image, scale)).map_err(|e| reason(&e)),
-            move |app, saved| job.end(app, &Outcome { copied: None, saved: Some(saved) }),
+            move || {
+                let png = png::encode(&image, scale);
+                let saved = write(&capture.file, &png).map_err(|e| reason(&e));
+                (saved, move || clipboard::update(owner, &capture.picture, &image, &png, scale))
+            },
+            move |app, (saved, update)| {
+                // A copy or save that started later takes care of the clipboard itself.
+                if saved.is_ok() && job.is_last(app) && app.settings().after_capture.copy {
+                    app.copy_in_background(update, move |app, copied| {
+                        job.end(app, &Outcome { copied, saved: Some(saved) });
+                    });
+                } else {
+                    job.end(app, &Outcome { copied: None, saved: Some(saved) });
+                }
+            },
         );
     }
 
@@ -891,6 +906,11 @@ struct Job {
 }
 
 impl Job {
+    /// Whether no other one of the same window has started since.
+    fn is_last(&self, app: &App) -> bool {
+        app.editor(self.editor).is_some_and(|window| window.started_jobs.get() == self.number)
+    }
+
     fn end(self, app: &App, outcome: &Outcome) {
         match app.editor(self.editor) {
             Some(window) => window.job_ended(self.number, outcome),
