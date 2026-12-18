@@ -189,129 +189,133 @@ export component PreferencesWindow inherits Window {
             background: Look.divider;
         }
 
-        if root.tab == 0: VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                alignment: LayoutAlignment.start;
+        if root.tab == 0: ScrollView {
+                vertical-stretch: 1;
 
-                CheckBox {
-                    text: "Start when I sign in to Windows";
-                    checked: root.starts-at-sign-in;
-                    toggled => {
-                        root.change-start(self.checked);
-                        self.checked = root.starts-at-sign-in;
-                    }
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                Heading {
-                    text: "After a capture";
-                }
-
-                editor-box := CheckBox {
-                    text: "Open the editor";
-                    checked: root.opens-editor;
-                    toggled => {
-                        root.change-after-capture(self.checked, copy-box.checked, save-box.checked);
-                    }
-                }
-
-                copy-box := CheckBox {
-                    text: "Copy to the clipboard";
-                    checked: root.copies;
-                    toggled => {
-                        root.change-after-capture(editor-box.checked, self.checked, save-box.checked);
-                    }
-                }
-
-                save-box := CheckBox {
-                    text: "Save to the screenshots folder";
-                    checked: root.saves;
-                    toggled => {
-                        root.change-after-capture(editor-box.checked, copy-box.checked, self.checked);
-                    }
-                }
-
-                if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
-                    text: "Choose at least one, or a capture goes nowhere.";
-                    color: Look.error;
-                    accessible-live-region: polite;
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                Heading {
-                    text: "Screenshots folder";
-                }
-
-                Text {
-                    text: root.folder;
-                    overflow: TextOverflow.elide;
-                    color: Look.secondary;
-                }
-
-                HorizontalLayout {
-                    alignment: LayoutAlignment.start;
-                    spacing: 8px;
-
-                    Button {
-                        text: "Change...";
-                        clicked => {
-                            root.choose-folder();
-                        }
-                    }
-
-                    Button {
-                        text: "Open";
-                        clicked => {
-                            root.open-folder();
-                        }
-                    }
-
-                    if root.has-own-folder: Button {
-                        text: "Use the default folder";
-                        clicked => {
-                            root.reset-folder();
-                        }
-                    }
-                }
-
-                if root.general-error != "": Text {
-                    text: root.general-error;
-                    color: Look.error;
-                    wrap: TextWrap.word-wrap;
-                    accessible-live-region: polite;
-                }
-
-                if root.took-print-screen: VerticalLayout {
+                VerticalLayout {
+                    padding: 20px;
                     spacing: 10px;
+                    alignment: LayoutAlignment.start;
+
+                    CheckBox {
+                        text: "Start when I sign in to Windows";
+                        checked: root.starts-at-sign-in;
+                        toggled => {
+                            root.change-start(self.checked);
+                            self.checked = root.starts-at-sign-in;
+                        }
+                    }
 
                     Rectangle {
                         height: 8px;
                     }
 
                     Heading {
-                        text: "Print Screen key";
+                        text: "After a capture";
+                    }
+
+                    editor-box := CheckBox {
+                        text: "Open the editor";
+                        checked: root.opens-editor;
+                        toggled => {
+                            root.change-after-capture(self.checked, copy-box.checked, save-box.checked);
+                        }
+                    }
+
+                    copy-box := CheckBox {
+                        text: "Copy to the clipboard";
+                        checked: root.copies;
+                        toggled => {
+                            root.change-after-capture(editor-box.checked, self.checked, save-box.checked);
+                        }
+                    }
+
+                    save-box := CheckBox {
+                        text: "Save to the screenshots folder";
+                        checked: root.saves;
+                        toggled => {
+                            root.change-after-capture(editor-box.checked, copy-box.checked, self.checked);
+                        }
+                    }
+
+                    if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
+                        text: "Choose at least one, or a capture goes nowhere.";
+                        color: Look.error;
+                        accessible-live-region: polite;
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                    }
+
+                    Heading {
+                        text: "Screenshots folder";
                     }
 
                     Text {
-                        text: "Cap switched off the Windows setting that opens the Snipping Tool with this key.";
-                        wrap: TextWrap.word-wrap;
+                        text: root.folder;
+                        overflow: TextOverflow.elide;
                         color: Look.secondary;
                     }
 
                     HorizontalLayout {
                         alignment: LayoutAlignment.start;
+                        spacing: 8px;
 
                         Button {
-                            text: "Give Print Screen back to Windows";
+                            text: "Change...";
                             clicked => {
-                                root.give-back();
+                                root.choose-folder();
+                            }
+                        }
+
+                        Button {
+                            text: "Open";
+                            clicked => {
+                                root.open-folder();
+                            }
+                        }
+
+                        if root.has-own-folder: Button {
+                            text: "Use the default folder";
+                            clicked => {
+                                root.reset-folder();
+                            }
+                        }
+                    }
+
+                    if root.general-error != "": Text {
+                        text: root.general-error;
+                        color: Look.error;
+                        wrap: TextWrap.word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    if root.took-print-screen: VerticalLayout {
+                        spacing: 10px;
+
+                        Rectangle {
+                            height: 8px;
+                        }
+
+                        Heading {
+                            text: "Print Screen key";
+                        }
+
+                        Text {
+                            text: "Cap switched off the Windows setting that opens the Snipping Tool with this key.";
+                            wrap: TextWrap.word-wrap;
+                            color: Look.secondary;
+                        }
+
+                        HorizontalLayout {
+                            alignment: LayoutAlignment.start;
+
+                            Button {
+                                text: "Give Print Screen back to Windows";
+                                clicked => {
+                                    root.give-back();
+                                }
                             }
                         }
                     }
@@ -345,9 +349,9 @@ export component PreferencesWindow inherits Window {
                         }
 
                         for row[index] in root.rows: line := VerticalLayout {
-                            // Keeps the row with the keyboard in view.
                             property <bool> has-keys: recorder.has-focus || reset.shows-focus || remove.shows-focus;
-                            changed has-keys => {
+                            // Keeps the row with the keyboard in view, also when a message makes it taller.
+                            function reveal() {
                                 if self.has-keys {
                                     if -scroll.content-y > self.y {
                                         scroll.content-y = -self.y;
@@ -355,6 +359,12 @@ export component PreferencesWindow inherits Window {
                                         scroll.content-y = scroll.visible-height - self.y - self.height;
                                     }
                                 }
+                            }
+                            changed has-keys => {
+                                self.reveal();
+                            }
+                            changed height => {
+                                self.reveal();
                             }
 
                             if row.heading != "": VerticalLayout {
