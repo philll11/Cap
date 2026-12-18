@@ -92,6 +92,7 @@ Cap tells you when another tool or another app already uses them.
 Windows 11 gives the key to its own Snipping Tool.
 Cap notices this and offers to take over the key.
 It never changes the Windows setting by itself, and **Preferences** can give the key back.
+Uninstalling Cap gives it back as well.
 
 ### Print Screen does nothing
 

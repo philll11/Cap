@@ -45,7 +45,33 @@ Name: "{autoprograms}\Cap Screenshot"; Filename: "{app}\cap-snip.exe"; AppUserMo
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "CapScreenshot"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
-Filename: "{app}\cap-snip.exe"; Description: "Start Cap"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\cap-snip.exe"; Description: "Start Cap"; Flags: nowait postinstall skipifsilent; Check: not WasRunning
 
-[UninstallRun]
-Filename: "{app}\cap-snip.exe"; Parameters: "--quit"; RunOnceId: "QuitCap"; Flags: waituntilterminated
+[Code]
+var
+  FoundRunning: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  { The window that receives messages from other copies of Cap. Windows starts Cap again after an upgrade. }
+  FoundRunning := FindWindowByClassName('CapScreenshot.Instance') <> 0;
+  Result := True;
+end;
+
+function WasRunning: Boolean;
+begin
+  Result := FoundRunning;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Code: Integer;
+begin
+  { Stops Cap, and gives the Print Screen key back to Windows when Cap has taken it. }
+  Result := not FileExists(ExpandConstant('{app}\cap-snip.exe'))
+    or (Exec(ExpandConstant('{app}\cap-snip.exe'), '--prepare-uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code)
+      and (Code = 0));
+  if not Result then
+    SuppressibleMsgBox('Cap is still open, because a screenshot has marks that are not saved. Close Cap and try again.',
+      mbError, MB_OK, IDOK);
+end;

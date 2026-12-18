@@ -4,10 +4,11 @@ targets = ["x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# Takes the first licence of this list that a dependency offers.
+# Takes the first licence of this list that a dependency offers. MIT needs the names of the copyright holders, which
+# some packages leave out of their files.
 accepted = [
-    "MIT",
     "Apache-2.0",
+    "MIT",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "BSL-1.0",
@@ -18,3 +19,20 @@ accepted = [
 
 [private]
 ignore = true
+
+# The tool does not recognise the licence files of these packages by itself.
+
+[dpi.clarify]
+license = "Apache-2.0 AND MIT"
+files = [
+    { path = "LICENSE", license = "Apache-2.0", checksum = "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a" },
+    { path = "LICENSE-LIBM-MIT", license = "MIT", checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997" },
+]
+
+[libm.clarify]
+license = "MIT"
+files = [{ path = "LICENSE.txt", checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7" }]
+
+[taffy.clarify]
+license = "MIT"
+git = [{ path = "LICENSE", checksum = "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a" }]

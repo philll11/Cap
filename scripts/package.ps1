@@ -1,4 +1,4 @@
-#requires -Version 7
+#requires -Version 7.4
 <#
 .SYNOPSIS
 Builds everything that a release contains, in the folder dist.
@@ -20,10 +20,13 @@ New-Item $dist -ItemType Directory | Out-Null
 cargo build --release --locked --package cap
 cargo about generate --locked --fail --manifest-path crates/cap/Cargo.toml --config about.toml `
     --output-file THIRD-PARTY-NOTICES.html about.hbs
+if (Select-String -Path THIRD-PARTY-NOTICES.html -Pattern '&lt;year&gt;' -SimpleMatch -Quiet) {
+    throw 'THIRD-PARTY-NOTICES.html misses the name of a copyright holder. Add the package to about.toml.'
+}
 
 # The program has to run on a computer without the Visual C++ runtime.
 $exe = 'target\release\cap-snip.exe'
-$text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+$text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Convert-Path $exe)))
 if ($text -match '(?i)(vcruntime|msvcp)\d+\.dll') { throw "$exe needs $($Matches[0])" }
 
 $icon = Get-ChildItem 'target\release\build\cap-*\out\cap.ico' | Sort-Object LastWriteTime | Select-Object -Last 1
@@ -48,7 +51,7 @@ New-Item $portable -ItemType Directory | Out-Null
 Copy-Item $exe, THIRD-PARTY-NOTICES.html $portable
 Copy-Item LICENSE "$portable\LICENSE.txt"
 Compress-Archive $portable "$dist\Cap-$version-portable-x64.zip"
-# Turns the addresses in a crash report into places in the source.
+# Turns the addresses in a crash report into places in the source, for example with llvm-symbolizer.
 Compress-Archive 'target\release\cap_snip.pdb' "$dist\Cap-$version-symbols-x64.zip"
 
 $sums = Get-ChildItem $dist | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_).Hash.ToLower(), $_.Name }

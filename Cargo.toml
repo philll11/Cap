@@ -31,6 +31,6 @@ codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
 
-# Carries one fix for monitors with different scales. See vendor/README.md.
+# Carries two fixes for Windows. See vendor/README.md.
 [patch.crates-io]
 winit = { path = "vendor/winit" }

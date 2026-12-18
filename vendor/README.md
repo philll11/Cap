@@ -11,7 +11,7 @@ This is [winit](https://github.com/rust-windowing/winit) 0.30.13, the window lib
    Without it, a press right after a movement counts at the place where the pointer was before, so a drag starts too early.
    Events of the 0.31 series carry this position themselves.
 
-Every changed place carries a comment that points here.
+The changes are in `event_loop.rs` and `dark_mode.rs` under `winit/src/platform_impl/windows`, and their comments point here.
 Examples, tests and documentation sources are left out.
 
 Remove this folder, and the `[patch.crates-io]` section in the root `Cargo.toml`, when Slint uses winit 0.31 or later.
