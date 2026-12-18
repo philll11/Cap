@@ -1,0 +1,64 @@
+import { Button } from "std-widgets.slint";
+import { Look } from "parts.slint";
+
+// Who gets the Print Screen key.
+export enum KeyOwner {
+    cap,
+    // Windows opens its Snipping Tool with it.
+    windows,
+    // The setting was changed, and the key has not been pressed yet.
+    testing,
+    works,
+    needs-sign-out,
+}
+
+// Explains why Print Screen does not reach Cap, and solves it in one click.
+export component KeyOwnerCard inherits Rectangle {
+    in property <KeyOwner> state;
+    in property <string> keys;
+    callback take();
+    callback open-settings();
+
+    border-radius: 6px;
+    background: root.state == KeyOwner.works ? Look.good : Look.caution;
+    border-width: 1px;
+    border-color: Look.divider;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        Text {
+            text: root.state == KeyOwner.windows ? root.keys + " opens the Windows Snipping Tool" : root.state == KeyOwner.testing ? "Press " + root.keys + " to check" : root.state == KeyOwner.works ? root.keys + " works" : "Sign out of Windows and back in to finish";
+            font-weight: 600;
+            wrap: TextWrap.word-wrap;
+            accessible-live-region: polite;
+        }
+
+        Text {
+            text: root.state == KeyOwner.windows ? "Cap can use the key instead. This switches off one Windows setting, which Preferences can switch on again." : root.state == KeyOwner.testing ? "Cap has the key if this message changes." : root.state == KeyOwner.works ? "Press it at any time to capture." : "Windows still holds the key until then.";
+            wrap: TextWrap.word-wrap;
+        }
+
+        if root.state == KeyOwner.windows: HorizontalLayout {
+            padding-top: 4px;
+            spacing: 8px;
+            alignment: LayoutAlignment.start;
+
+            Button {
+                text: "Use " + root.keys + " for Cap";
+                primary: true;
+                clicked => {
+                    root.take();
+                }
+            }
+
+            Button {
+                text: "Open Windows settings";
+                clicked => {
+                    root.open-settings();
+                }
+            }
+        }
+    }
+}

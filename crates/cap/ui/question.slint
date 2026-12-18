@@ -1,0 +1,112 @@
+import { Button, Palette } from "std-widgets.slint";
+import { Look } from "parts.slint";
+
+// A question that covers the window until it is answered.
+export component Question inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    // Two or three. The first one is the main one, and Esc takes the last one.
+    in property <[string]> choices;
+    callback chosen(index: int);
+
+    public function focus-first() {
+        first.focus();
+    }
+
+    function focus-next(step: int) {
+        let current = third.has-focus ? 2 : second.has-focus ? 1 : 0;
+        let next = Math.mod(current + step, root.choices.length);
+        if next == 0 {
+            first.focus();
+        } else if next == 1 {
+            second.focus();
+        } else {
+            third.focus();
+        }
+    }
+
+    background: #00000080;
+
+    // Keeps clicks away from what is underneath.
+    TouchArea { }
+
+    FocusScope {
+        width: min(content.preferred-width, root.width - 48px);
+        height: content.preferred-height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.chosen(root.choices.length - 1);
+                return EventResult.accept;
+            }
+            // The keyboard stays here, because the question covers everything else.
+            if event.text == Key.Tab {
+                root.focus-next(1);
+                return EventResult.accept;
+            }
+            if event.text == Key.Backtab {
+                root.focus-next(-1);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        Rectangle {
+            border-radius: 8px;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Look.divider;
+
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: root.title;
+                    font-size: 1.4rem;
+                    font-weight: 600;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                Text {
+                    text: root.text;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.start;
+
+                    first := Button {
+                        text: root.choices[0];
+                        primary: true;
+                        clicked => {
+                            root.chosen(0);
+                        }
+                    }
+
+                    second := Button {
+                        text: root.choices[1];
+                        clicked => {
+                            root.chosen(1);
+                        }
+                    }
+
+                    third := Button {
+                        visible: root.choices.length > 2;
+                        width: root.choices.length > 2 ? self.preferred-width : 0px;
+                        text: root.choices[2];
+                        clicked => {
+                            root.chosen(2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

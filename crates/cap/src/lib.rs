@@ -1,0 +1,27 @@
+pub mod app;
+pub mod autostart;
+pub mod capture;
+pub mod clipboard;
+pub mod dialogs;
+pub mod editor;
+pub mod folders;
+pub mod host;
+pub mod hotkeys;
+pub mod identity;
+pub mod instance;
+pub mod keys;
+pub mod launch;
+pub mod notice;
+pub mod overlay;
+pub mod png;
+pub mod preferences;
+pub mod print_screen;
+pub mod render;
+pub mod report;
+pub mod saving;
+pub mod tray;
+pub mod welcome;
+pub mod windowing;
+pub mod worker;
+
+slint::include_modules!();

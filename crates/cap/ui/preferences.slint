@@ -1,0 +1,508 @@
+import { Button, CheckBox, Palette, ScrollView } from "std-widgets.slint";
+import { FocusRing, IconButton, Look, TabBar } from "parts.slint";
+import { KeyOwner, KeyOwnerCard } from "key-owner.slint";
+import { Question } from "question.slint";
+
+export struct ShortcutRow {
+    // Starts a new group when it is not empty.
+    heading: string,
+    heading-note: string,
+    name: string,
+    caps: [string],
+    is-recording: bool,
+    // The keys that are held while recording.
+    held: string,
+    can-reset: bool,
+    reset-tip: string,
+    can-remove: bool,
+    message: string,
+    is-error: bool,
+    // Label of a button that solves the problem in the message.
+    offer: string,
+    can-dismiss: bool,
+}
+
+component KeyCap inherits Rectangle {
+    in property <string> text;
+
+    horizontal-stretch: 0;
+    height: 3px + 1.5rem;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Look.divider;
+    background: Look.hover;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.text;
+            vertical-alignment: TextVerticalAlignment.center;
+        }
+    }
+}
+
+component Recorder {
+    in property <ShortcutRow> shortcut;
+    out property <bool> has-focus: scope.has-focus;
+    callback start();
+    callback stop();
+
+    width: 40px + 15rem;
+    height: 13px + 1.5rem;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.shortcut.is-recording ? "Press the new shortcut for " + root.shortcut.name : root.shortcut.name + ", shortcut " + (root.shortcut.caps.length == 0 ? "none" : accessible-keys.text);
+    accessible-action-default => {
+        root.start();
+    }
+
+    accessible-keys := Text {
+        visible: false;
+        text: (root.shortcut.caps.length > 0 ? root.shortcut.caps[0] : "") + (root.shortcut.caps.length > 1 ? " + " + root.shortcut.caps[1] : "") + (root.shortcut.caps.length > 2 ? " + " + root.shortcut.caps[2] : "") + (root.shortcut.caps.length > 3 ? " + " + root.shortcut.caps[3] : "");
+        accessible-role: AccessibleRole.none;
+    }
+
+    Rectangle {
+        border-radius: 5px;
+        border-width: root.shortcut.is-recording ? 2px : 1px;
+        border-color: root.shortcut.is-recording ? Palette.accent-background : root.shortcut.is-error ? Look.error : Look.ring;
+        background: area.has-hover ? Look.hover : Palette.control-background;
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 4px;
+        alignment: LayoutAlignment.start;
+
+        if root.shortcut.is-recording || root.shortcut.caps.length == 0: HorizontalLayout {
+            padding-left: 6px;
+
+            Text {
+                text: !root.shortcut.is-recording ? "None" : root.shortcut.held != "" ? root.shortcut.held : "Press the new shortcut";
+                vertical-alignment: TextVerticalAlignment.center;
+                color: root.shortcut.is-recording && root.shortcut.held != "" ? Palette.foreground : Look.secondary;
+            }
+        }
+
+        for cap in root.shortcut.is-recording ? [] : root.shortcut.caps: KeyCap {
+            text: cap;
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.shortcut.is-recording && (event.text == Key.Space || event.text == Key.Return) {
+                root.start();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            scope.focus();
+            if root.shortcut.is-recording {
+                root.stop();
+            } else {
+                root.start();
+            }
+        }
+    }
+
+    if scope.has-focus && !root.shortcut.is-recording: FocusRing { }
+}
+
+component Heading inherits Text {
+    font-size: 1.1rem;
+    font-weight: 600;
+    accessible-role: AccessibleRole.text;
+}
+
+export component PreferencesWindow inherits Window {
+    in property <length> text-size: 14px;
+    in-out property <int> tab;
+
+    // General
+    in property <bool> starts-at-sign-in;
+    in property <bool> opens-editor;
+    in property <bool> copies;
+    in property <bool> saves;
+    in property <string> folder;
+    in property <bool> has-own-folder;
+    in property <string> general-error;
+    in property <bool> took-print-screen;
+    callback change-start(on: bool);
+    callback change-after-capture(editor: bool, copy: bool, save: bool);
+    callback choose-folder();
+    callback reset-folder();
+    callback open-folder();
+    callback give-back();
+
+    // Shortcuts
+    in property <[ShortcutRow]> rows;
+    in property <KeyOwner> key-owner;
+    in property <string> key-owner-keys;
+    callback start-recording(index: int);
+    callback stop-recording();
+    callback reset-row(index: int);
+    callback remove-row(index: int);
+    callback accept-offer(index: int);
+    callback dismiss(index: int);
+    callback reset-all();
+    callback take-key();
+    callback open-windows-settings();
+
+    in-out property <bool> asks-to-reset;
+
+    title: "Cap Preferences";
+    icon: @image-url("../assets/cap.svg");
+    default-font-size: root.text-size;
+    background: Palette.background;
+    min-width: 320px + 20rem;
+    preferred-width: 360px + 20rem;
+    min-height: 400px;
+    preferred-height: 640px;
+
+    VerticalLayout {
+        padding-top: 8px;
+
+        TabBar {
+            titles: ["General", "Shortcuts"];
+            current: root.tab;
+            chosen(index) => {
+                root.stop-recording();
+                root.tab = index;
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Look.divider;
+        }
+
+        if root.tab == 0: VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                alignment: LayoutAlignment.start;
+
+                CheckBox {
+                    text: "Start when I sign in to Windows";
+                    checked: root.starts-at-sign-in;
+                    toggled => {
+                        root.change-start(self.checked);
+                        self.checked = root.starts-at-sign-in;
+                    }
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                Heading {
+                    text: "After a capture";
+                }
+
+                editor-box := CheckBox {
+                    text: "Open the editor";
+                    checked: root.opens-editor;
+                    toggled => {
+                        root.change-after-capture(self.checked, copy-box.checked, save-box.checked);
+                    }
+                }
+
+                copy-box := CheckBox {
+                    text: "Copy to the clipboard";
+                    checked: root.copies;
+                    toggled => {
+                        root.change-after-capture(editor-box.checked, self.checked, save-box.checked);
+                    }
+                }
+
+                save-box := CheckBox {
+                    text: "Save to the screenshots folder";
+                    checked: root.saves;
+                    toggled => {
+                        root.change-after-capture(editor-box.checked, copy-box.checked, self.checked);
+                    }
+                }
+
+                if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
+                    text: "Choose at least one, or a capture goes nowhere.";
+                    color: Look.error;
+                    accessible-live-region: polite;
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                Heading {
+                    text: "Screenshots folder";
+                }
+
+                Text {
+                    text: root.folder;
+                    overflow: TextOverflow.elide;
+                    color: Look.secondary;
+                }
+
+                HorizontalLayout {
+                    alignment: LayoutAlignment.start;
+                    spacing: 8px;
+
+                    Button {
+                        text: "Change...";
+                        clicked => {
+                            root.choose-folder();
+                        }
+                    }
+
+                    Button {
+                        text: "Open";
+                        clicked => {
+                            root.open-folder();
+                        }
+                    }
+
+                    if root.has-own-folder: Button {
+                        text: "Use the Windows folder";
+                        clicked => {
+                            root.reset-folder();
+                        }
+                    }
+                }
+
+                if root.general-error != "": Text {
+                    text: root.general-error;
+                    color: Look.error;
+                    wrap: TextWrap.word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                if root.took-print-screen: VerticalLayout {
+                    spacing: 10px;
+
+                    Rectangle {
+                        height: 8px;
+                    }
+
+                    Heading {
+                        text: "Print Screen key";
+                    }
+
+                    Text {
+                        text: "Cap switched off the Windows setting that opens the Snipping Tool with this key.";
+                        wrap: TextWrap.word-wrap;
+                        color: Look.secondary;
+                    }
+
+                    HorizontalLayout {
+                        alignment: LayoutAlignment.start;
+
+                        Button {
+                            text: "Give Print Screen back to Windows";
+                            clicked => {
+                                root.give-back();
+                            }
+                        }
+                    }
+                }
+            }
+
+        if root.tab == 1: VerticalLayout {
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+
+                    list := VerticalLayout {
+                        padding: 20px;
+                        padding-top: 12px;
+                        spacing: 2px;
+                        alignment: LayoutAlignment.start;
+
+                        if root.key-owner != KeyOwner.cap: KeyOwnerCard {
+                            state: root.key-owner;
+                            keys: root.key-owner-keys;
+                            take => {
+                                root.take-key();
+                            }
+                            open-settings => {
+                                root.open-windows-settings();
+                            }
+                        }
+
+                        for row[index] in root.rows: line := VerticalLayout {
+                            // Keeps the row with the keyboard in view.
+                            property <bool> has-keys: recorder.has-focus || reset.shows-focus || remove.shows-focus;
+                            changed has-keys => {
+                                if self.has-keys {
+                                    if -scroll.content-y > self.y {
+                                        scroll.content-y = -self.y;
+                                    } else if self.y + self.height > scroll.visible-height - scroll.content-y {
+                                        scroll.content-y = scroll.visible-height - self.y - self.height;
+                                    }
+                                }
+                            }
+
+                            if row.heading != "": VerticalLayout {
+                                padding-top: index == 0 ? 0px : 20px;
+                                padding-bottom: 8px;
+
+                                Heading {
+                                    text: row.heading;
+                                }
+
+                                Text {
+                                    text: row.heading-note;
+                                    wrap: TextWrap.word-wrap;
+                                    color: Look.secondary;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 17px + 1.5rem;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: row.name;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: TextVerticalAlignment.center;
+                                    overflow: TextOverflow.elide;
+                                }
+
+                                recorder := Recorder {
+                                    shortcut: row;
+                                    start => {
+                                        root.start-recording(index);
+                                    }
+                                    stop => {
+                                        root.stop-recording();
+                                    }
+                                }
+
+                                reset := IconButton {
+                                    visible: row.can-reset;
+                                    enabled: row.can-reset;
+                                    side: 34px;
+                                    icon-side: 16px;
+                                    icon: @image-url("icons/reset.svg");
+                                    name: row.reset-tip;
+                                    clicked => {
+                                        root.reset-row(index);
+                                    }
+                                }
+
+                                remove := IconButton {
+                                    visible: row.can-remove;
+                                    enabled: row.can-remove;
+                                    side: 34px;
+                                    icon-side: 16px;
+                                    icon: @image-url("icons/remove.svg");
+                                    name: "Remove shortcut";
+                                    clicked => {
+                                        root.remove-row(index);
+                                    }
+                                }
+                            }
+
+                            if row.is-recording: Text {
+                                text: "Esc to cancel, Backspace to remove";
+                                horizontal-alignment: TextHorizontalAlignment.right;
+                                color: Look.secondary;
+                                height: 3px + 1.5rem;
+                            }
+
+                            if row.message != "": HorizontalLayout {
+                                padding-bottom: 8px;
+                                spacing: 8px;
+
+                                VerticalLayout {
+                                    alignment: LayoutAlignment.center;
+
+                                    Image {
+                                        width: 16px;
+                                        height: 16px;
+                                        source: @image-url("icons/warning.svg");
+                                        colorize: row.is-error ? Look.error : Look.secondary;
+                                    }
+                                }
+
+                                Text {
+                                    text: row.message;
+                                    horizontal-stretch: 1;
+                                    wrap: TextWrap.word-wrap;
+                                    vertical-alignment: TextVerticalAlignment.center;
+                                    color: row.is-error ? Look.error : Look.secondary;
+                                    accessible-live-region: polite;
+                                }
+
+                                if row.offer != "": Button {
+                                    text: row.offer;
+                                    clicked => {
+                                        root.accept-offer(index);
+                                    }
+                                }
+
+                                if row.can-dismiss: Button {
+                                    text: "Cancel";
+                                    clicked => {
+                                        root.dismiss(index);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Look.divider;
+                }
+
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "Esc, Enter, Space, Tab and the arrow keys are fixed.";
+                        horizontal-stretch: 1;
+                        vertical-alignment: TextVerticalAlignment.center;
+                        wrap: TextWrap.word-wrap;
+                        color: Look.secondary;
+                    }
+
+                    Button {
+                        text: "Reset all shortcuts";
+                        clicked => {
+                            root.stop-recording();
+                            root.asks-to-reset = true;
+                            question.focus-first();
+                        }
+                    }
+                }
+            }
+    }
+
+    question := Question {
+        visible: root.asks-to-reset;
+        title: "Reset all shortcuts?";
+        text: "Every shortcut goes back to its default.";
+        choices: ["Reset all", "Cancel"];
+        chosen(index) => {
+            root.asks-to-reset = false;
+            if index == 0 {
+                root.reset-all();
+            }
+        }
+    }
+}

@@ -1,0 +1,332 @@
+import { Palette } from "std-widgets.slint";
+
+export global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> secondary: self.dark ? #CCCCCC : #5C5C5C;
+    out property <brush> divider: self.dark ? #FFFFFF1F : #0000001A;
+    out property <brush> hover: self.dark ? #FFFFFF14 : #0000000F;
+    out property <brush> pressed: self.dark ? #FFFFFF0A : #00000008;
+    out property <brush> selected: self.dark ? #FFFFFF1F : #00000014;
+    out property <brush> error: self.dark ? #FF99A4 : #C42B1C;
+    out property <brush> ring: self.dark ? #9A9A9A : #868686;
+    // Backgrounds of a message that needs attention, and of one that brings good news.
+    out property <brush> caution: self.dark ? #433519 : #FFF4CE;
+    out property <brush> good: self.dark ? #393D1B : #DFF6DD;
+}
+
+// The outline around the control that has the keyboard.
+export component FocusRing inherits Rectangle {
+    border-width: 2px;
+    border-radius: 6px;
+    border-color: Palette.foreground;
+}
+
+// The mark under the chosen one of a group, so that colour is not the only difference.
+export component ChosenBar inherits Rectangle {
+    width: 14px;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Palette.accent-background;
+}
+
+export component VerticalDivider inherits Rectangle {
+    width: 9px;
+    horizontal-stretch: 0;
+
+    Rectangle {
+        width: 1px;
+        height: 24px;
+        background: Look.divider;
+    }
+}
+
+// A square button with a picture, as in a toolbar. A click leaves the keyboard where it was.
+export component IconButton {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> keys;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    // Off when a group of buttons is one stop for the Tab key.
+    in property <bool> tab-stop: true;
+    in property <bool> shows-focus: scope.has-focus;
+    in property <length> side: 40px;
+    in property <length> icon-side: 20px;
+    callback clicked();
+
+    width: root.side;
+    min-height: root.side;
+    preferred-height: root.side;
+    horizontal-stretch: 0;
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.keys == "" ? root.name : root.name + ", " + root.keys;
+    accessible-enabled: root.enabled;
+    accessible-checkable: !root.tab-stop;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    // Stays square and in the middle of a row that is taller.
+    Rectangle {
+        height: root.side;
+
+        Rectangle {
+            border-radius: 6px;
+            background: area.pressed ? Look.pressed : area.has-hover && root.enabled ? Look.hover : root.active ? Look.selected : transparent;
+        }
+
+        if root.active: ChosenBar {
+            y: parent.height - self.height - 1px;
+        }
+
+        Image {
+            width: root.icon-side;
+            height: root.icon-side;
+            source: root.icon;
+            colorize: !root.enabled ? Look.secondary.with-alpha(0.45) : root.active ? Palette.accent-background : Palette.foreground;
+        }
+
+        area := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                root.clicked();
+            }
+
+            Tooltip {
+                text: root.keys == "" ? @markdown("\{root.name}") : @markdown("\{root.name} (\{root.keys})");
+            }
+        }
+
+        scope := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: root.tab-stop;
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if event.text == Key.Space || event.text == Key.Return {
+                    root.clicked();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+        }
+
+        if root.shows-focus: FocusRing { }
+    }
+}
+
+// A flat button with a word, for the bottom bar.
+export component TextButton {
+    in property <string> text;
+    in property <string> name: root.text;
+    in property <string> tip;
+    in property <color> color: Palette.foreground;
+    callback clicked();
+
+    height: 7px + 1.5rem;
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.name;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Rectangle {
+        border-radius: 6px;
+        background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : transparent;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.text;
+            color: root.color;
+            horizontal-alignment: TextHorizontalAlignment.center;
+            vertical-alignment: TextVerticalAlignment.center;
+        }
+    }
+
+    area := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+
+        Tooltip {
+            text: @markdown("\{root.tip}");
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    if scope.has-focus: FocusRing { }
+}
+
+// A field for a whole number. It reports every change, and Enter and Esc leave it.
+export component NumberField {
+    in property <string> name;
+    in property <string> value;
+    in property <length> text-space: 1px + 2.5rem;
+    out property <bool> has-focus: edit.has-focus;
+    callback typed(text: string);
+    callback done();
+    // The keyboard went elsewhere.
+    callback left();
+
+    width: root.text-space + 16px;
+    height: 7px + 1.5rem;
+    forward-focus: edit;
+
+    accessible-role: AccessibleRole.text-input;
+    accessible-label: root.name;
+    accessible-value: edit.text;
+    accessible-action-set-value(text) => {
+        edit.text = text;
+        root.typed(text);
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Look.ring;
+        background: Palette.control-background;
+        clip: true;
+
+        if edit.has-focus: Rectangle {
+            y: parent.height - self.height;
+            height: 2px;
+            background: Palette.accent-background;
+        }
+    }
+
+    edit := TextInput {
+        accessible-role: AccessibleRole.none;
+        x: 8px;
+        width: root.text-space;
+        text: root.value;
+        input-type: InputType.number;
+        vertical-alignment: TextVerticalAlignment.center;
+        color: Palette.foreground;
+        edited => {
+            root.typed(self.text);
+        }
+        accepted => {
+            root.done();
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.done();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    changed value => {
+        if edit.text != root.value {
+            edit.text = root.value;
+        }
+    }
+    changed has-focus => {
+        if self.has-focus {
+            edit.select-all();
+        } else {
+            edit.text = root.value;
+            root.left();
+        }
+    }
+}
+
+// The pages of a window, next to each other. The Tab key stops once, and the arrow keys change the page.
+export component TabBar {
+    in property <[string]> titles;
+    in property <int> current;
+    callback chosen(index: int);
+
+    height: 19px + 1.5rem;
+    vertical-stretch: 0;
+    accessible-role: AccessibleRole.tab-list;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow && root.current > 0 {
+                root.chosen(root.current - 1);
+                return EventResult.accept;
+            }
+            if event.text == Key.RightArrow && root.current < root.titles.length - 1 {
+                root.chosen(root.current + 1);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            alignment: LayoutAlignment.start;
+
+            for title[index] in root.titles: Rectangle {
+                property <bool> is-current: root.current == index;
+
+                accessible-role: AccessibleRole.tab;
+                accessible-label: title;
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.is-current;
+                accessible-action-default => {
+                    root.chosen(index);
+                }
+
+                Rectangle {
+                    x: 2px;
+                    y: 4px;
+                    width: parent.width - 4px;
+                    height: parent.height - 8px;
+                    border-radius: 5px;
+                    background: area.has-hover ? Look.hover : transparent;
+
+                    if scope.has-focus && root.current == index: FocusRing { }
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+
+                    label := Text {
+                        text: title;
+                        vertical-alignment: TextVerticalAlignment.center;
+                        font-weight: root.current == index ? 600 : 400;
+                        accessible-role: AccessibleRole.none;
+                    }
+                }
+
+                if root.current == index: Rectangle {
+                    y: parent.height - self.height;
+                    width: label.width;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Palette.accent-background;
+                }
+
+                area := TouchArea {
+                    clicked => {
+                        root.chosen(index);
+                    }
+                }
+            }
+        }
+    }
+}

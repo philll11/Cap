@@ -1,0 +1,115 @@
+import { Button, CheckBox, Palette } from "std-widgets.slint";
+import { Look } from "parts.slint";
+import { KeyOwner, KeyOwnerCard } from "key-owner.slint";
+
+// Shown once, when the program runs for the first time.
+export component WelcomeWindow inherits Window {
+    in property <length> text-size: 14px;
+    // For example "Print Screen". Empty when the capture shortcut does not work.
+    in property <string> keys;
+    in property <string> problem;
+    in property <KeyOwner> key-owner;
+    callback done(starts-at-sign-in: bool);
+    callback take-key();
+    callback open-windows-settings();
+    callback open-preferences();
+
+    title: "Cap";
+    icon: @image-url("../assets/cap.svg");
+    default-font-size: root.text-size;
+    background: Palette.background;
+    width: 60px + 30rem;
+    height: content.preferred-height;
+
+    content := VerticalLayout {
+        padding: 28px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 16px;
+
+            VerticalLayout {
+                alignment: LayoutAlignment.start;
+
+                Image {
+                    width: 40px;
+                    height: 40px;
+                    source: @image-url("../assets/cap.svg");
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+
+                Text {
+                    text: root.keys != "" ? "Press " + root.keys + " to capture" : "Click the Cap icon next to the clock to capture";
+                    font-size: 1.4rem;
+                    font-weight: 600;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                Text {
+                    text: root.keys != "" ? "Drag an area, click a window, or press " + root.keys + " again for the full screen." : "Then drag an area or click a window.";
+                    wrap: TextWrap.word-wrap;
+                }
+            }
+        }
+
+        if root.key-owner != KeyOwner.cap: KeyOwnerCard {
+            state: root.key-owner;
+            keys: "Print Screen";
+            take => {
+                root.take-key();
+            }
+            open-settings => {
+                root.open-windows-settings();
+            }
+        }
+
+        if root.problem != "": Rectangle {
+            border-radius: 6px;
+            background: Look.caution;
+            border-width: 1px;
+            border-color: Look.divider;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                Text {
+                    text: root.problem;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: LayoutAlignment.start;
+
+                    Button {
+                        text: "Choose another shortcut";
+                        clicked => {
+                            root.open-preferences();
+                        }
+                    }
+                }
+            }
+        }
+
+        start := CheckBox {
+            text: "Start when I sign in to Windows";
+            checked: true;
+        }
+
+        HorizontalLayout {
+            alignment: LayoutAlignment.end;
+
+            Button {
+                text: "Got it";
+                primary: true;
+                clicked => {
+                    root.done(start.checked);
+                }
+            }
+        }
+    }
+}
