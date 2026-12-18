@@ -42,7 +42,7 @@ Smart App Control, which is on in some installations of Windows 11, blocks unsig
 
 To update, run the new setup program.
 For the portable version, unpack the new one into a folder of its own and start it once by hand: it takes over from the old copy, also for the start at sign-in.
-Your settings stay.
+Your settings stay, and an old copy that is still open asks about unsaved marks before it makes way.
 
 To remove Cap, uninstall it in the Windows settings.
 For the portable version, switch off **Start when I sign in to Windows** and give Print Screen back to Windows in **Preferences**, choose **Quit** from the icon, and delete the folder.
@@ -83,19 +83,25 @@ That file shows the screen as it was captured, until you save from the editor.
 | Pen | P | | |
 
 **Ctrl + Enter** copies the result and closes the editor.
+**Ctrl + C** copies it and keeps the editor open.
+**Ctrl + S** saves it to your screenshots folder, and brings the copy on the clipboard up to date.
 
 **Numbers** count by themselves: every click places the next one.
-Select one and press **Delete**, and the others close the gap.
-Select one and type a number, and the later ones follow on from it.
+Select one and press **Delete** or click the bin, and the others close the gap.
+Select one and type a number up to 999, and the later ones follow on from it.
 Set **Next number** to 1 to start again.
 
 **Obfuscate** replaces an area with blocks that only know its average colour.
 Nothing of the original text is left to recover, unlike with ordinary blurring.
-The capture is on the clipboard before you cover anything, and the clipboard history of Windows (**Windows key + V**) may keep that first copy.
+The capture is on the clipboard before you cover anything, so copy or save the result before you paste.
+The clipboard history of Windows (**Windows key + V**), if you use it, keeps that first copy as well.
 
-**Text** ends with **Enter**, and **Shift + Enter** starts a new line.
+**Text** and **Speech bubble** end with **Enter**, and **Shift + Enter** starts a new line.
 
 **Crop** and **Resize** change the copied and saved image, and cropped parts are not in it.
+
+Cap asks before marks would get lost.
+When Windows shuts down without waiting for an answer, Cap saves them to the screenshots folder.
 
 ## Change the shortcuts
 
@@ -118,6 +124,7 @@ Uninstalling Cap gives it back as well.
 Another screenshot tool may hold the key, for example Greenshot or ShareX.
 Close that program or change its shortcuts, or choose other keys for Cap.
 An amber dot on the Cap icon means that a shortcut is not available.
+Cap takes it within a few seconds after the other program lets go of it.
 
 While the window of a program that runs as administrator has the focus, such as Task Manager, Windows keeps the key to itself.
 **Alt + Print Screen** and **Ctrl + Print Screen** still work there, and so does a click on the Cap icon next to the clock.
@@ -158,7 +165,7 @@ cargo test --workspace
 |---|---|
 | `crates/cap-core` | Marks, numbering, undo, geometry, shortcuts and settings, without any Windows code |
 | `crates/cap` | The program: capture, overlay, editor and Preferences |
-| `vendor` | A copy of one dependency with two fixes, explained in [its own README](vendor/README.md) |
+| `vendor` | A copy of one dependency with three fixes, explained in [its own README](vendor/README.md) |
 
 `scripts/package.ps1` builds the installer and the portable version, and needs [cargo-about](https://github.com/EmbarkStudios/cargo-about).
 A tag such as `v1.0.0` makes GitHub build a draft release, with the notes of that version from [CHANGELOG.md](CHANGELOG.md).
