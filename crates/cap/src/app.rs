@@ -406,7 +406,8 @@ impl App {
             None => "Drag an area or click a window.".to_owned(),
         };
         let renderer = self.renderer.borrow().clone();
-        let opened = overlay::open(&renderer, frozen, &hint, |chosen| {
+        let opens_editor = self.settings.borrow().after_capture.open_editor;
+        let opened = overlay::open(&renderer, frozen, &hint, opens_editor, |chosen| {
             let Some(app) = app() else { return };
             if let Some((frozen, choice)) = chosen {
                 app.deliver(frozen.cut(&choice));
