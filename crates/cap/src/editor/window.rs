@@ -1001,7 +1001,7 @@ fn zoom_steps(turned: f32, dy: f32) -> (i32, f32) {
     ((turned / NOTCH) as i32, turned % NOTCH)
 }
 
-/// Which commands keep working while a text or a field has the keyboard. `selects` is true while some of it is selected.
+/// Which commands keep working while a text or a field has the keyboard. `selects` is true while some is selected.
 fn works_while_typing(action: Action, shortcut: Shortcut, selects: bool) -> bool {
     let is_command = matches!(
         action,

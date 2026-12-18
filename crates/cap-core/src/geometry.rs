@@ -241,7 +241,7 @@ impl Rect {
         Self { left: self.left + dx, top: self.top + dy, right: self.right + dx, bottom: self.bottom + dy }
     }
 
-    /// Moves the area as little as needed to lie in `around`. What is too large for it sticks out at the right and bottom.
+    /// Moves the area as little as needed to lie in `around`. What does not fit sticks out at the right and bottom.
     pub fn moved_into(&self, around: &Self) -> Self {
         let along = |low: f32, high: f32, first: f32, last: f32| (last - high).min(0.0).max(first - low);
         let dx = along(self.left, self.right, around.left, around.right);

@@ -15,8 +15,8 @@ const LARGEST: f32 = 0.92;
 
 /// The area inside the frame of a new window on the monitor that the capture came from.
 ///
-/// It shows the capture at full size if that fits. `least` is the size in logical pixels that the window needs at least,
-/// and `others` is the number of editors that are open already.
+/// It shows the capture at full size if that fits. `least` is the smallest size of the window in logical pixels, and
+/// `others` is the number of editors that are open already.
 pub fn opening_area(captured: &PxRect, least: (f32, f32), others: usize) -> PxRect {
     area_in(&WorkArea::at(captured.centre()), (captured.width(), captured.height()), least, others)
 }
