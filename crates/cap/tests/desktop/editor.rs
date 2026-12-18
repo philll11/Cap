@@ -122,8 +122,7 @@ fn two_editors_do_not_mix_their_marks() {
         assert_eq!(copied_after(before).width(), width);
         until("the editor closes", || (cap.editors().len() < left).then_some(()));
         if let Some(other) = cap.editors().first() {
-            click_title(other);
-            until("the other editor gets the keyboard", || other.has_focus().then_some(()));
+            focus(other);
         }
     }
 }

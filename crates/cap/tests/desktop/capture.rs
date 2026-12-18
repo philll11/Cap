@@ -51,7 +51,7 @@ fn pressing_again_takes_the_whole_screen() {
     point_at(board.at(10, 10));
     let before = copies();
     cap.freeze();
-    press(&[F20]);
+    cap.press_again();
     let picture = copied_after(before);
     assert_eq!((picture.width() as i32, picture.height() as i32), (screen.bounds.width(), screen.bounds.height()));
     until("the screen is free again", || (!cap.is_frozen()).then_some(()));
@@ -103,7 +103,7 @@ fn the_frozen_screen_goes_away_when_the_screen_changes() {
     let before = copies();
     board.focus();
     cap.freeze();
-    press(&[F20]);
+    cap.press_again();
     let picture = copied_after(before);
     assert_eq!((picture.width(), picture.height()), (1280, 720));
     drop(changed);

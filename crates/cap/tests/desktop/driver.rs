@@ -4,7 +4,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Child, Command},
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI32, Ordering},
+        mpsc,
+    },
     thread::{self, sleep},
     time::{Duration, Instant},
 };
@@ -38,8 +42,8 @@ use windows::{
                 UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
-                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
-                GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowExW,
+                FindWindowW, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
                 WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPEDWINDOW,
@@ -204,10 +208,22 @@ impl Found {
     }
 }
 
-/// Clicks on the title bar, which brings the window to the front.
-pub fn click_title(window: &Found) {
-    let (x, _) = window.middle();
-    click((x, to_screen(window.handle, (0, -12)).1));
+/// Brings a window to the front and gives it the keyboard, with a click on its title bar.
+pub fn focus(window: &Found) {
+    until("the window gets the keyboard", || {
+        // SAFETY: plain calls. Being on top for a moment puts the window in front of the others.
+        unsafe {
+            for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(window.handle, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            }
+        }
+        // Two clicks on the same spot would be a double click, which maximises the window.
+        static CLICKS: AtomicI32 = AtomicI32::new(0);
+        let x = window.middle().0 + CLICKS.fetch_add(1, Ordering::Relaxed) % 2 * 40;
+        click((x, to_screen(window.handle, (0, -12)).1));
+        sleep(Duration::from_millis(100));
+        window.has_focus().then_some(())
+    });
 }
 
 fn to_screen(window: HWND, (x, y): Point) -> Point {
@@ -342,6 +358,23 @@ impl Cap {
         }
     }
 
+    /// Whether the program has made its icon next to the clock.
+    pub fn has_icon(&self) -> bool {
+        let mut last = None;
+        loop {
+            let mut owner = 0;
+            // SAFETY: plain queries, and `owner` outlives the call.
+            unsafe {
+                let Ok(next) = FindWindowExW(None, last, w!("SlintSystemTrayWindow"), None) else { return false };
+                GetWindowThreadProcessId(next, Some(&mut owner));
+                last = Some(next);
+            }
+            if owner == self.process.id() {
+                return true;
+            }
+        }
+    }
+
     pub fn is_frozen(&self) -> bool {
         self.windows().iter().any(|window| window.class == "CapScreenshot.Overlay")
     }
@@ -352,6 +385,12 @@ impl Cap {
         until("the screen freezes", || {
             self.windows().iter().find(|w| w.class == "CapScreenshot.Overlay" && w.has_focus()).map(|_| ())
         });
+    }
+
+    /// Presses the capture shortcut on the frozen screen, as fast as a person can.
+    pub fn press_again(&self) {
+        sleep(Duration::from_millis(100));
+        press(&[F20]);
     }
 
     pub fn wait_until_gone(&self, title: &str) {
@@ -432,18 +471,7 @@ impl Board {
 
     /// Brings the window to the front and gives it the keyboard.
     pub fn focus(&self) {
-        let found = Found { handle: self.window, title: String::new(), class: String::new() };
-        until("the test window gets the keyboard", || {
-            // SAFETY: plain calls. Being on top for a moment puts the window in front of the others.
-            unsafe {
-                for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
-                    let _ = SetWindowPos(self.window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                }
-            }
-            click_title(&found);
-            sleep(Duration::from_millis(100));
-            found.has_focus().then_some(())
-        });
+        focus(&Found { handle: self.window, title: String::new(), class: String::new() });
     }
 
     /// A pixel of the pattern as a place on the screen.
@@ -615,7 +643,7 @@ pub fn decode(bytes: &[u8]) -> Bitmap {
     Bitmap::new(frame.width, frame.height, pixels).expect("the size fits the pixels")
 }
 
-/// Blue, green, red and alpha of one pixel.
+/// Blue, green, red and alpha of one pixel of a picture.
 pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
     &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
 }

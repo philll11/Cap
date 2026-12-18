@@ -131,9 +131,10 @@ pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn s
     windowing::start()?;
     let folders = Folders::new(launch.data_dir.as_deref())?;
     crate::report::start(&folders.logs);
-    let app = Rc::new(App::new(folders, instance)?);
+    let (app, problem) = App::new(folders, instance)?;
+    let app = Rc::new(app);
     APP.set(Some(app.clone()));
-    app.start(launch);
+    app.start(launch, problem);
     if launch.data_dir.is_none() {
         start_again_after_an_upgrade();
     }
@@ -168,7 +169,11 @@ fn start_again_after_an_upgrade() {
 }
 
 impl App {
-    fn new(folders: Folders, instance: &str) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    /// Also returns what the person should know about the settings.
+    fn new(
+        folders: Folders,
+        instance: &str,
+    ) -> std::result::Result<(Self, Option<String>), Box<dyn std::error::Error>> {
         let (settings, keeps_settings, problem) = match Settings::load(&folders.settings) {
             Loaded::Fine(settings) => (settings, true, None),
             Loaded::Damaged { settings, kept_as } => {
@@ -207,15 +212,17 @@ impl App {
             is_quitting: Cell::new(false),
             idle: Timer::default(),
         };
-        if let Some(text) = problem {
-            app.notices.show(Notice { text, is_error: true, ..Notice::default() });
-        }
-        Ok(app)
+        Ok((app, problem))
     }
 
-    fn start(self: &Rc<Self>, launch: &Launch) {
+    fn start(self: &Rc<Self>, launch: &Launch, problem: Option<String>) {
         self.connect_tray();
+        // Also draws the icon next to the clock. Slint makes that icon when the first window opens and tries only
+        // once, so nothing may open before this.
         self.apply_shortcuts();
+        if let Some(text) = problem {
+            self.notices.show(Notice { text, is_error: true, ..Notice::default() });
+        }
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.retry_shortcuts()));
         }
