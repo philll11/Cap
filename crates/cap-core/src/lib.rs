@@ -14,3 +14,4 @@ pub mod picker;
 pub mod settings;
 pub mod shortcut;
 pub mod style;
+pub mod view;
