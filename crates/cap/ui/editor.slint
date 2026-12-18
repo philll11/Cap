@@ -791,13 +791,27 @@ export component EditorWindow inherits Window {
                 width: 12px;
             }
 
-            Text {
+            message-text := Text {
                 text: root.message;
                 vertical-alignment: TextVerticalAlignment.center;
                 horizontal-stretch: root.message-has-file ? 0 : 1;
                 overflow: TextOverflow.elide;
                 color: root.message-is-error ? Look.error : Palette.foreground;
                 accessible-live-region: polite;
+
+                // The end of a long message has to be readable somewhere.
+                if message-text.width < message-text.preferred-width: Tooltip {
+                    VerticalLayout {
+                        padding: 8px;
+
+                        Text {
+                            width: min(message-text.preferred-width, root.width / 2);
+                            text: root.message;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                }
             }
 
             if root.message != "" && root.message-has-file: TextButton {
