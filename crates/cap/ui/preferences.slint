@@ -379,7 +379,7 @@ export component PreferencesWindow inherits Window {
                             }
 
                             if row.heading != "": VerticalLayout {
-                                padding-top: index == 0 ? 0px : 20px;
+                                padding-top: index == 0 && root.key-owner == KeyOwner.cap ? 0px : 20px;
                                 padding-bottom: 8px;
 
                                 Heading {
