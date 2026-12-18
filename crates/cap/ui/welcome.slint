@@ -11,7 +11,6 @@ export component WelcomeWindow inherits Window {
     in property <KeyOwner> key-owner;
     callback done(starts-at-sign-in: bool);
     callback take-key();
-    callback open-windows-settings();
     callback open-preferences();
 
     title: "Cap";
@@ -61,9 +60,6 @@ export component WelcomeWindow inherits Window {
             keys: "Print Screen";
             take => {
                 root.take-key();
-            }
-            open-settings => {
-                root.open-windows-settings();
             }
         }
 

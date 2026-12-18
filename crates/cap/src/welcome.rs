@@ -35,7 +35,6 @@ impl Welcome {
             app.forget_welcome();
         });
         ui.on_take_key(|| app().into_iter().for_each(|app| app.take_print_screen()));
-        ui.on_open_windows_settings(|| app().into_iter().for_each(|app| app.open_keyboard_settings()));
         ui.on_open_preferences(|| app().into_iter().for_each(|app| app.open_preferences(Tab::Shortcuts)));
         ui.window().on_close_requested(|| {
             app().into_iter().for_each(|app| app.forget_welcome());

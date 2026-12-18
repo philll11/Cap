@@ -157,7 +157,6 @@ export component PreferencesWindow inherits Window {
     callback dismiss(index: int);
     callback reset-all();
     callback take-key();
-    callback open-windows-settings();
 
     in-out property <bool> asks-to-reset;
 
@@ -331,9 +330,6 @@ export component PreferencesWindow inherits Window {
                             keys: root.key-owner-keys;
                             take => {
                                 root.take-key();
-                            }
-                            open-settings => {
-                                root.open-windows-settings();
                             }
                         }
 

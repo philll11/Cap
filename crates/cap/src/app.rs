@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -61,8 +61,6 @@ const LIST_FADE: Duration = Duration::from_millis(200);
 const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long nothing has to be captured or closed before the program gives memory back.
 const IDLE: Duration = Duration::from_secs(3);
-/// How long the person gets to press Print Screen before the advice to sign out.
-const KEY_TEST: Duration = Duration::from_secs(10);
 
 /// Two presses of one shortcut closer together than this, in milliseconds, come from a worn key and not from a person.
 const BOUNCE: u32 = 60;
@@ -404,11 +402,14 @@ impl App {
                 preferences.recorded(shortcut);
             }
         } else if let Some(action) = action {
-            let is_test = matches!(self.key_test.get(), Some(KeyOwner::Testing | KeyOwner::NeedsSignOut));
-            if is_test && self.settings.borrow().shortcuts.get(action) == Some(PRINT_SCREEN) {
+            let is_test = self.key_test.get() == Some(KeyOwner::Testing)
+                && self.settings.borrow().shortcuts.get(action) == Some(PRINT_SCREEN);
+            if is_test {
                 self.key_test.set(Some(KeyOwner::Works));
                 self.refresh_windows();
-            } else {
+            }
+            // In another program, the person wants a picture and not an answer.
+            if !is_test || !windowing::is_in_front() {
                 self.capture(action);
             }
         }
@@ -658,12 +659,15 @@ impl App {
 
     /// Who gets Print Screen, as far as it matters for the current shortcuts.
     pub fn key_owner(&self) -> KeyOwner {
-        if let Some(state) = self.key_test.get() {
-            return state;
-        }
         let shortcuts = &self.settings.borrow().shortcuts;
-        let wants_it = Action::CAPTURES.into_iter().any(|action| shortcuts.get(action) == Some(PRINT_SCREEN));
-        if wants_it && print_screen::windows_has_it() { KeyOwner::Windows } else { KeyOwner::Cap }
+        let user = Action::CAPTURES.into_iter().find(|action| shortcuts.get(*action) == Some(PRINT_SCREEN));
+        match (user, self.key_test.get()) {
+            (None, _) => KeyOwner::Cap,
+            // While another program holds the key, the message about that says what to do.
+            (Some(action), Some(state)) if self.trouble(action).is_none() => state,
+            _ if print_screen::windows_has_it() => KeyOwner::Windows,
+            _ => KeyOwner::Cap,
+        }
     }
 
     /// Takes Print Screen from the Snipping Tool. Only a click on a button that says so leads here.
@@ -679,14 +683,6 @@ impl App {
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.apply_shortcuts()));
         }
-        Timer::single_shot(KEY_TEST, || {
-            with(|app| {
-                if app.key_test.get() == Some(KeyOwner::Testing) {
-                    app.key_test.set(Some(KeyOwner::NeedsSignOut));
-                    app.refresh_windows();
-                }
-            });
-        });
     }
 
     pub fn give_print_screen_back(&self) -> windows::core::Result<()> {
@@ -695,12 +691,6 @@ impl App {
         self.change_settings(|s| s.took_print_screen = false);
         self.apply_shortcuts();
         Ok(())
-    }
-
-    pub fn open_keyboard_settings(&self) {
-        if folders::open(Path::new("ms-settings:easeofaccess-keyboard")).is_err() {
-            self.complain("The Windows settings could not be opened.");
-        }
     }
 
     // Editors

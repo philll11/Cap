@@ -14,11 +14,12 @@ use windows::{
     Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
-        System::Threading::GetCurrentThreadId,
+        System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
-                FindWindowExW, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow, ShowWindow,
+                FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow,
+                ShowWindow,
             },
         },
     },
@@ -87,6 +88,16 @@ pub fn find_own(class: PCWSTR) -> Option<HWND> {
         }
     }
     None
+}
+
+/// Whether the person is working in a window of this program.
+pub fn is_in_front() -> bool {
+    let mut owner = 0;
+    // SAFETY: plain queries. Without a window in front, the second one fails and leaves `owner` alone.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner));
+        owner == GetCurrentProcessId()
+    }
 }
 
 pub fn bring_to_front(window: &Window) {

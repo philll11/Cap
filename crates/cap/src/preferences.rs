@@ -161,7 +161,6 @@ impl Preferences {
             window.stop_recording(&app);
             app.take_print_screen();
         });
-        on!(on_open_windows_settings, |_window, app| app.open_keyboard_settings());
 
         self.ui.window().on_close_requested({
             let me = Rc::downgrade(self);
