@@ -18,10 +18,16 @@ Remove-Item $dist -Recurse -Force -ErrorAction Ignore
 New-Item $dist -ItemType Directory | Out-Null
 
 cargo build --release --locked --package cap
-cargo about generate --locked --fail --manifest-path crates/cap/Cargo.toml --config about.toml `
-    --output-file THIRD-PARTY-NOTICES.html about.hbs
-if (Select-String -Path THIRD-PARTY-NOTICES.html -Pattern '&lt;year&gt;' -SimpleMatch -Quiet) {
-    throw 'THIRD-PARTY-NOTICES.html misses the name of a copyright holder. Add the package to about.toml.'
+# Some licence texts are downloaded. After a failed download, the list has a template in their place.
+foreach ($attempt in 1..3) {
+    cargo about generate --locked --fail --manifest-path crates/cap/Cargo.toml --config about.toml `
+        --output-file THIRD-PARTY-NOTICES.html about.hbs
+    $isComplete = -not (Select-String -Path THIRD-PARTY-NOTICES.html -Pattern '&lt;year&gt;' -SimpleMatch -Quiet)
+    if ($isComplete) { break }
+    Start-Sleep -Seconds (5 * $attempt)
+}
+if (-not $isComplete) {
+    throw 'THIRD-PARTY-NOTICES.html misses the name of a copyright holder. Check the network, or add the package to about.toml.'
 }
 
 # The program has to run on a computer without the Visual C++ runtime.
