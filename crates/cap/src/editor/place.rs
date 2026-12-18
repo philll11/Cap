@@ -1,6 +1,6 @@
 //! Where a new editor window opens.
 
-use cap_core::geometry::{PxPoint, PxRect};
+use cap_core::geometry::PxRect;
 
 use crate::windowing::WorkArea;
 
@@ -17,8 +17,7 @@ const LARGEST: f32 = 0.92;
 ///
 /// It shows the capture at full size if that fits. `others` is the number of editors that are open already.
 pub fn opening_area(captured: &PxRect, others: usize) -> PxRect {
-    let centre = PxPoint { x: (captured.left + captured.right) / 2, y: (captured.top + captured.bottom) / 2 };
-    area_in(&WorkArea::at(centre), (captured.width(), captured.height()), others)
+    area_in(&WorkArea::at(captured.centre()), (captured.width(), captured.height()), others)
 }
 
 fn area_in(WorkArea { area, scale }: &WorkArea, image: (i32, i32), others: usize) -> PxRect {

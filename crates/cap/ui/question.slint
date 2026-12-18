@@ -1,0 +1,80 @@
+import { Button, Palette } from "std-widgets.slint";
+import { Look } from "parts.slint";
+
+// A question that covers the window until it is answered.
+export component Question inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    // The first choice is the main one.
+    in property <[string]> choices;
+    callback chosen(index: int);
+
+    public function focus-first() {
+        first.focus();
+    }
+
+    background: #00000080;
+
+    // Keeps clicks away from what is underneath.
+    TouchArea { }
+
+    FocusScope {
+        width: content.preferred-width;
+        height: content.preferred-height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.chosen(root.choices.length - 1);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        Rectangle {
+            border-radius: 8px;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Look.divider;
+
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: root.title;
+                    font-size: 1.4rem;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.text;
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.start;
+
+                    first := Button {
+                        text: root.choices[0];
+                        primary: true;
+                        clicked => {
+                            root.chosen(0);
+                        }
+                    }
+
+                    for index in root.choices.length - 1: Button {
+                        text: root.choices[index + 1];
+                        clicked => {
+                            root.chosen(index + 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

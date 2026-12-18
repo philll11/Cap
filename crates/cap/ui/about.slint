@@ -1,0 +1,112 @@
+import { AboutSlint, Button, Palette } from "std-widgets.slint";
+import { Look } from "parts.slint";
+
+export enum AboutLink {
+    source,
+    releases,
+    notices,
+}
+
+export component AboutWindow inherits Window {
+    in property <length> text-size: 14px;
+    in property <string> version;
+    callback open(link: AboutLink);
+    callback dismissed();
+
+    title: "About Cap";
+    icon: @image-url("../assets/cap.svg");
+    default-font-size: root.text-size;
+    background: Palette.background;
+    width: 440px;
+    height: content.preferred-height;
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        content := VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 16px;
+
+                VerticalLayout {
+                    alignment: LayoutAlignment.center;
+
+                    Image {
+                        width: 48px;
+                        height: 48px;
+                        source: @image-url("../assets/cap.svg");
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: "Cap " + root.version;
+                        font-size: 1.4rem;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        text: "A simple screenshot tool for Windows";
+                        color: Look.secondary;
+                    }
+                }
+            }
+
+            Text {
+                text: "Free software under the MIT licence. Not related to the screen recorder from cap.so.";
+                wrap: TextWrap.word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: LayoutAlignment.start;
+
+                Button {
+                    text: "Source code";
+                    clicked => {
+                        root.open(AboutLink.source);
+                    }
+                }
+
+                Button {
+                    text: "New versions";
+                    clicked => {
+                        root.open(AboutLink.releases);
+                    }
+                }
+
+                Button {
+                    text: "Licences";
+                    clicked => {
+                        root.open(AboutLink.notices);
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Look.divider;
+            }
+
+            HorizontalLayout {
+                alignment: LayoutAlignment.center;
+
+                AboutSlint {
+                    preferred-width: 280px;
+                    preferred-height: self.min-height;
+                }
+            }
+        }
+    }
+}

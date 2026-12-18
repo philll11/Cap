@@ -80,8 +80,6 @@ impl Notices {
         windowing::place(card.window(), &area);
         windowing::quietly(|| card.show())?;
         windowing::style_card(card.window());
-        // The window takes over the scale of its monitor when it appears, which changes its size.
-        windowing::place(card.window(), &area);
         self.open.replace(Some(card));
         Ok(())
     }

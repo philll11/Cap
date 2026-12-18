@@ -3,7 +3,7 @@
 use std::{cell::Cell, mem::size_of};
 
 use slint::{
-    PhysicalPosition, PhysicalSize, Window,
+    LogicalSize, PhysicalPosition, Window,
     winit_030::{WinitWindowAccessor, winit::platform::windows::WindowAttributesExtWindows},
 };
 use windows::{
@@ -23,7 +23,7 @@ use windows::{
     },
 };
 
-use crate::capture::from_win;
+use crate::capture::{from_win, pointer};
 use cap_core::geometry::{PxPoint, PxRect};
 
 /// Size of normal text at 100%, in logical pixels.
@@ -108,10 +108,32 @@ impl WorkArea {
     }
 }
 
-/// Puts a window at `area`, before or after it is shown.
+/// Puts a window that is not shown yet at `area`, which lies on one monitor.
+///
+/// Windows creates every window at the scale of the main monitor, and scales it when it moves to its place.
+/// A size in logical pixels stays right while that happens.
 pub fn place(window: &Window, area: &PxRect) {
+    let scale = WorkArea::at(area.centre()).scale;
     window.set_position(PhysicalPosition::new(area.left, area.top));
-    window.set_size(PhysicalSize::new(area.width() as u32, area.height() as u32));
+    window.set_size(LogicalSize::new(area.width() as f32 / scale, area.height() as f32 / scale));
+}
+
+/// Shows a window in the middle of the monitor that the person is looking at.
+///
+/// `size` is its expected logical size, so that it does not jump once the real one is known.
+pub fn show_centred(window: &Window, size: (f32, f32)) -> Result<(), slint::PlatformError> {
+    let WorkArea { area, scale } = WorkArea::at(pointer());
+    let centre = |width: f32, height: f32| {
+        let left = area.left + ((area.width() as f32 - width) / 2.0) as i32;
+        let top = area.top + ((area.height() as f32 - height) / 2.0) as i32;
+        window.set_position(PhysicalPosition::new(left.max(area.left), top.max(area.top)));
+    };
+    centre(size.0 * scale, size.1 * scale);
+    window.show()?;
+    let shown = window.size();
+    centre(shown.width as f32, shown.height as f32);
+    bring_to_front(window);
+    Ok(())
 }
 
 /// Size of normal text, following the text size in the Windows settings.

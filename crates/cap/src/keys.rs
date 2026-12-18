@@ -7,7 +7,8 @@ use slint::winit_030::winit::{
     platform::scancode::PhysicalKeyExtScancode,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 
 /// The key of an event together with the modifiers that are held.
@@ -22,6 +23,11 @@ pub fn pressed(event: &KeyEvent) -> Option<Shortcut> {
     let is_held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
     let shortcut = Shortcut { ctrl: is_held(VK_CONTROL), alt: is_held(VK_MENU), shift: is_held(VK_SHIFT), key };
     (key != 0).then_some(shortcut.normalised())
+}
+
+pub fn windows_key_is_held() -> bool {
+    // SAFETY: a plain query.
+    [VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetKeyState(i32::from(key.0)) } < 0)
 }
 
 /// A key on the numeric keypad while Num Lock is on. Its scan code stands for an arrow key or the like.

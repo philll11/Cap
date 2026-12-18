@@ -34,9 +34,9 @@ use super::{
 use crate::{
     CloseAnswer, EditorButton, EditorCursor, EditorWindow as Ui, PointerStep, Swatch,
     app::{Capture, app, later},
-    clipboard, folders, keys, png,
+    clipboard, dialogs, folders, keys, png,
     render::MarkText,
-    save_dialog, windowing,
+    windowing,
 };
 
 const BLINK: Duration = Duration::from_millis(530);
@@ -121,7 +121,6 @@ impl EditorWindow {
         window.show_shortcuts(&settings.shortcuts);
         window.connect();
         window.ui.show()?;
-        windowing::place(window.ui.window(), &area);
         window.canvas_changed();
         window.ui.invoke_focus_canvas();
         windowing::bring_to_front(window.ui.window());
@@ -722,7 +721,7 @@ impl EditorWindow {
         let Some(app) = app() else { return };
         let id = self.id;
         let suggested = self.capture.file.path().unwrap_or_else(|| app.new_file());
-        save_dialog::ask(windowing::handle(self.ui.window()), suggested, move |app, path| {
+        dialogs::save_as(windowing::handle(self.ui.window()), suggested, move |app, path| {
             if let (Some(window), Some(path)) = (app.editor(id), path) {
                 window.write(move |file, png| file.save_as(path, png));
             }

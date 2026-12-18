@@ -43,6 +43,10 @@ impl PxRect {
         self.bottom - self.top
     }
 
+    pub const fn centre(&self) -> PxPoint {
+        PxPoint { x: self.left + self.width() / 2, y: self.top + self.height() / 2 }
+    }
+
     pub const fn is_empty(&self) -> bool {
         self.right <= self.left || self.bottom <= self.top
     }

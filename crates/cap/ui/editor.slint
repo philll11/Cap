@@ -1,5 +1,6 @@
 import { Button, Palette } from "std-widgets.slint";
 import { ChosenBar, FocusRing, IconButton, Look, NumberField, TextButton, VerticalDivider } from "parts.slint";
+import { Question } from "question.slint";
 
 export enum PointerStep {
     down,
@@ -236,7 +237,7 @@ export component EditorWindow inherits Window {
     }
     public function ask-to-close() {
         root.asks-to-close = true;
-        copy-answer.focus();
+        question.focus-first();
     }
 
     title: root.window-title;
@@ -776,65 +777,13 @@ export component EditorWindow inherits Window {
         }
     }
 
-    Rectangle {
+    question := Question {
         visible: root.asks-to-close;
-        background: #00000080;
-
-        // Keeps clicks away from what is underneath.
-        TouchArea { }
-
-        Rectangle {
-            width: question.preferred-width;
-            height: question.preferred-height;
-            border-radius: 8px;
-            background: Palette.background;
-            border-width: 1px;
-            border-color: Look.divider;
-
-            question := VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-
-                Text {
-                    text: "Keep your changes?";
-                    font-size: 1.4rem;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: "Your marks have not been copied or saved.";
-                }
-
-                Rectangle {
-                    height: 4px;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    copy-answer := Button {
-                        text: "Copy and close";
-                        primary: true;
-                        clicked => {
-                            root.answered(CloseAnswer.copy-and-close);
-                        }
-                    }
-
-                    Button {
-                        text: "Discard";
-                        clicked => {
-                            root.answered(CloseAnswer.discard);
-                        }
-                    }
-
-                    Button {
-                        text: "Cancel";
-                        clicked => {
-                            root.answered(CloseAnswer.cancel);
-                        }
-                    }
-                }
-            }
+        title: "Keep your changes?";
+        text: "Your marks have not been copied or saved.";
+        choices: ["Copy and close", "Discard", "Cancel"];
+        chosen(index) => {
+            root.answered(index == 0 ? CloseAnswer.copy-and-close : index == 1 ? CloseAnswer.discard : CloseAnswer.cancel);
         }
     }
 }

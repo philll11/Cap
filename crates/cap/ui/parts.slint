@@ -9,6 +9,9 @@ export global Look {
     out property <brush> selected: self.dark ? #FFFFFF1F : #00000014;
     out property <brush> error: self.dark ? #FF99A4 : #C42B1C;
     out property <brush> ring: self.dark ? #9A9A9A : #868686;
+    // Backgrounds of a message that needs attention, and of one that brings good news.
+    out property <brush> caution: self.dark ? #433519 : #FFF4CE;
+    out property <brush> good: self.dark ? #393D1B : #DFF6DD;
 }
 
 // The outline around the control that has the keyboard.
@@ -235,6 +238,87 @@ export component NumberField {
             edit.select-all();
         } else {
             edit.text = root.value;
+        }
+    }
+}
+
+// The pages of a window, next to each other. The Tab key stops once, and the arrow keys change the page.
+export component TabBar {
+    in property <[string]> titles;
+    in property <int> current;
+    callback chosen(index: int);
+
+    height: 40px;
+    vertical-stretch: 0;
+    accessible-role: AccessibleRole.tab-list;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow && root.current > 0 {
+                root.chosen(root.current - 1);
+                return EventResult.accept;
+            }
+            if event.text == Key.RightArrow && root.current < root.titles.length - 1 {
+                root.chosen(root.current + 1);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            alignment: LayoutAlignment.start;
+
+            for title[index] in root.titles: Rectangle {
+                property <bool> is-current: root.current == index;
+
+                accessible-role: AccessibleRole.tab;
+                accessible-label: title;
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.is-current;
+                accessible-action-default => {
+                    root.chosen(index);
+                }
+
+                Rectangle {
+                    x: 2px;
+                    y: 4px;
+                    width: parent.width - 4px;
+                    height: parent.height - 8px;
+                    border-radius: 5px;
+                    background: area.has-hover ? Look.hover : transparent;
+
+                    if scope.has-focus && root.current == index: FocusRing { }
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+
+                    label := Text {
+                        text: title;
+                        vertical-alignment: TextVerticalAlignment.center;
+                        font-weight: root.current == index ? 600 : 400;
+                        accessible-role: AccessibleRole.none;
+                    }
+                }
+
+                if root.current == index: Rectangle {
+                    y: parent.height - self.height;
+                    width: label.width;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Palette.accent-background;
+                }
+
+                area := TouchArea {
+                    clicked => {
+                        root.chosen(index);
+                    }
+                }
+            }
         }
     }
 }
