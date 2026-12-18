@@ -17,7 +17,8 @@ use windows::{
             WaitForMultipleObjects,
         },
         UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW,
+            AllowSetForegroundWindow, FindWindowW, GetWindowTextW, GetWindowThreadProcessId, PostMessageW,
+            RegisterWindowMessageW,
         },
     },
     core::{HSTRING, Result},
@@ -25,7 +26,7 @@ use windows::{
 
 use crate::{identity, launch::Command};
 
-/// How long to wait for a copy without a window. It is still starting, or finishes its last saves.
+/// How long to wait for a copy that does not listen. It is still starting, or finishes its last saves.
 const BETWEEN: Duration = Duration::from_secs(10);
 /// How long `--quit` waits. The person may first have to answer a question about unsaved marks.
 const QUITTING: Duration = Duration::from_secs(60);
@@ -43,6 +44,26 @@ pub fn name(data_dir: Option<&Path>) -> String {
             format!("{}.{hash:016x}", identity::INSTANCE)
         }
     }
+}
+
+/// The title of the window that other copies find. It tells them which version runs. The installer looks for it too.
+pub fn title() -> String {
+    format!("{} {}", identity::FULL_NAME, identity::VERSION)
+}
+
+/// The title of that window once the program only finishes its last saves and handles no more messages.
+pub const STOPPING: &str = "Cap Screenshot is stopping";
+
+fn title_of(window: HWND) -> String {
+    let mut text = [0; 64];
+    // SAFETY: the buffer outlives the call. Windows reads the title of another program without asking that program.
+    let length = unsafe { GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..length as usize])
+}
+
+/// Whether the copy with this window is another version. Version 0.1.0 has no title.
+pub fn is_other_version(window: HWND) -> bool {
+    title_of(window) != title()
 }
 
 /// Held by the copy that runs.
@@ -80,7 +101,7 @@ pub enum Start {
     Run(Instance),
     /// Another copy runs, and its window takes messages.
     Ask(HWND),
-    /// Another copy runs, but has no window.
+    /// Another copy runs, but does not listen.
     Busy,
 }
 
@@ -92,7 +113,9 @@ pub fn start(name: &str) -> Result<Start> {
             return Ok(Start::Run(instance));
         }
         // SAFETY: the text outlives the call.
-        if let Ok(window) = unsafe { FindWindowW(&HSTRING::from(name), None) } {
+        if let Ok(window) = unsafe { FindWindowW(&HSTRING::from(name), None) }
+            && title_of(window) != STOPPING
+        {
             return Ok(Start::Ask(window));
         }
         if started.elapsed() > BETWEEN {

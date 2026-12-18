@@ -147,6 +147,7 @@ pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn s
     // These windows use what the program is about to let go of.
     overlay::cancel();
     app.notices.hide();
+    app.host.stop_listening();
     app.finish_work(None);
     APP.set(None);
     Ok(result?)
@@ -724,6 +725,8 @@ impl App {
     fn go_on_quitting(&self) {
         let editors = self.editors.borrow().clone();
         if editors.is_empty() {
+            // The last saves can take a while, and the icon does not answer during that time.
+            let _ = self.tray.hide();
             let _ = slint::quit_event_loop();
             return;
         }

@@ -14,15 +14,15 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageTime, MSGFLT_ALLOW,
-            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY,
-            WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowTextW, WM_CLOSE, WM_ENDSESSION,
+            WM_HOTKEY, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
     core::{HSTRING, Result, w},
 };
 
-use crate::launch::Command;
+use crate::{instance, launch::Command};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -79,16 +79,17 @@ impl Host {
             HANDLER.set(Some(handler));
             MAY_END.set(Some(may_end));
             MESSAGES.set(messages);
-            let instance = GetModuleHandleW(None)?;
+            let module = GetModuleHandleW(None)?;
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(procedure),
-                hInstance: instance.into(),
+                hInstance: module.into(),
                 lpszClassName: windows::core::PCWSTR(name.as_ptr()),
                 ..Default::default()
             });
             let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let title = HSTRING::from(instance::title());
             let window =
-                CreateWindowExW(style, &name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
+                CreateWindowExW(style, &name, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)?;
             // Only matters when this copy runs as administrator and the sender does not.
             for message in [messages.command, messages.taskbar_created] {
                 let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
@@ -100,6 +101,13 @@ impl Host {
 
     pub fn window(&self) -> HWND {
         self.window
+    }
+
+    /// Tells other copies that messages arrive in vain from now on. The window stays, because it owns the clipboard
+    /// until the last copy is done.
+    pub fn stop_listening(&self) {
+        // SAFETY: the text outlives the call, for a window of this thread.
+        let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(instance::STOPPING)) };
     }
 
     /// Takes the keyboard from the window in front, so that a window that opens next can have it.

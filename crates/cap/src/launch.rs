@@ -39,6 +39,11 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// Whether the person just opened the program. Windows, a script or the uninstaller asks for something specific.
+    pub fn is_by_hand(&self) -> bool {
+        self.command.is_none() && !self.autostart && !self.uninstall
+    }
+
     /// Reads the arguments after the program's own name. Returns the first one that makes no sense.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, OsString> {
         let mut launch = Self::default();
@@ -77,6 +82,14 @@ mod tests {
         assert!(parse("--autostart").unwrap().autostart);
         assert!(parse("--prepare-uninstall").unwrap().uninstall);
         assert_eq!(parse("").unwrap(), Launch::default());
+    }
+
+    #[test]
+    fn only_a_start_without_a_task_is_by_hand() {
+        assert!(parse("").unwrap().is_by_hand() && parse("--data-dir C:\\x").unwrap().is_by_hand());
+        for task in ["--autostart", "--prepare-uninstall", "--capture", "--preferences", "--quit"] {
+            assert!(!parse(task).unwrap().is_by_hand(), "{task}");
+        }
     }
 
     #[test]
