@@ -111,7 +111,7 @@ fn numbers(scale: f32) -> Document {
     for (row, size) in Size::ALL.into_iter().enumerate() {
         for (column, (number, color)) in [1, 9, 99, 10, 100, 47, 888, 2].into_iter().zip(Color::ALL).enumerate() {
             s.editor.set_tool(Tool::Number, &MarkText, Duration::ZERO);
-            s.editor.set_number(number, Duration::ZERO);
+            s.editor.type_number(number, Duration::ZERO);
             s.style(Tool::Number, color, size);
             s.drag(&[(50.0 + column as f32 * 76.0, 40.0 + row as f32 * 70.0)]);
         }

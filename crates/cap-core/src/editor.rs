@@ -19,6 +19,8 @@ use crate::{
 const CLICK_DISTANCE: f32 = 4.0;
 const GRAB_DISTANCE: f32 = 4.0;
 const HANDLE_DISTANCE: f32 = 10.0;
+/// Just the painted handle, so that a drawing tool can start the next mark close to the last one.
+const HANDLE_DISTANCE_WHILE_DRAWING: f32 = 6.0;
 
 /// Digits typed within this time of each other form one number.
 const TYPING_PAUSE: Duration = Duration::from_millis(1200);
@@ -32,7 +34,7 @@ pub struct Pointer {
     pub unit: f32,
 }
 
-/// Steps that join into one when they follow each other quickly.
+/// Steps that join into one when they follow each other: nudges quickly, and typed numbers until they are finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Nudge(MarkId),
@@ -86,7 +88,6 @@ struct Typing {
 struct Digits {
     id: MarkId,
     value: u32,
-    first: Duration,
     last: Duration,
 }
 
@@ -128,6 +129,8 @@ pub enum Escape {
 
 pub struct Editor {
     history: History<Document, Step>,
+    /// As it was last copied or saved.
+    saved: Document,
     /// The document with the unfinished gesture or text in it.
     draft: Option<Document>,
     gesture: Gesture,
@@ -148,6 +151,7 @@ impl Editor {
         let tool = if styles.tool.draws() { styles.tool } else { Tool::Number };
         Self {
             crop_frame: document.crop,
+            saved: document.clone(),
             history: History::new(document),
             draft: None,
             gesture: Gesture::None,
@@ -181,19 +185,22 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo() || self.draft.is_some()
+        self.history.can_undo() || self.draft.is_some() || self.has_open_crop()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo() && self.draft.is_none()
+        self.history.can_redo() && self.draft.is_none() && !self.has_open_crop()
     }
 
+    /// Whether the image looks the same as when it was last copied or saved.
     pub fn is_saved(&self) -> bool {
-        self.history.is_saved() && self.draft.is_none()
+        self.view().looks_like(&self.saved)
     }
 
     pub fn mark_saved(&mut self) {
-        self.history.mark_saved();
+        self.saved = self.document().clone();
+        // The next step must not join the saved state, or undo could not go back to it.
+        self.history.end_burst();
     }
 
     // Tools
@@ -221,9 +228,14 @@ impl Editor {
     /// That includes a crop frame, because it usually hides something that should not be in the copy.
     pub fn finish(&mut self, measure: &dyn TextMeasure, now: Duration) {
         self.settle(measure, now);
-        if self.crop_frame != self.document().crop {
+        if self.has_open_crop() {
             self.apply_crop(measure, now);
         }
+    }
+
+    /// Whether a crop frame is drawn that has not been applied.
+    fn has_open_crop(&self) -> bool {
+        self.crop_frame != self.document().crop
     }
 
     /// Ends and keeps a gesture and a text. A release can start a text, so the gesture goes first.
@@ -331,23 +343,26 @@ impl Editor {
 
     // Numbers
 
-    /// Changes the number of the selected badge, or the number of the next one.
-    pub fn set_number(&mut self, number: u32, now: Duration) {
+    /// Changes the number of the selected badge, or the number of the next one, while it is being typed.
+    pub fn type_number(&mut self, number: u32, now: Duration) {
         self.finish_text(now);
-        let mut changed = self.document().clone();
-        let step = match self.selected_badge() {
-            Some(id) => {
-                changed.numbers.set_number(id, number);
-                Step::Number(id)
+        let badge = self.selected_badge();
+        let look = (self.styles.color, self.styles.size(Tool::Number));
+        self.history.retype(badge.map_or(Step::NextNumber, Step::Number), |before| {
+            let mut doc = before.clone();
+            if let Some(id) = badge {
+                doc.numbers.set_number(id, number);
+            } else {
+                let (color, size) = doc.numbers.next_look().unwrap_or(look);
+                doc.numbers.restart_at(number, color, size);
             }
-            None => {
-                let (color, size) =
-                    changed.numbers.next_look().unwrap_or((self.styles.color, self.styles.size(Tool::Number)));
-                changed.numbers.restart_at(number, color, size);
-                Step::NextNumber
-            }
-        };
-        self.history.commit(changed, Some(step), now);
+            doc
+        });
+    }
+
+    /// The number is complete, so the next one is undone on its own.
+    pub fn finish_number(&mut self) {
+        self.history.end_burst();
     }
 
     /// A digit pressed on the canvas. Returns whether a badge was selected to receive it.
@@ -358,10 +373,12 @@ impl Editor {
             .filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE)
             .map(|d| Digits { value: d.value * 10 + digit, last: now, ..d })
             .filter(|d| d.value <= MAX_START);
-        let digits = so_far.unwrap_or(Digits { id, value: digit, first: now, last: now });
+        if so_far.is_none() {
+            self.finish_number();
+        }
+        let digits = so_far.unwrap_or(Digits { id, value: digit, last: now });
         self.digits = Some(digits);
-        // Every digit of a number counts from the first one, so that undo takes them back together.
-        self.set_number(digits.value, digits.first);
+        self.type_number(digits.value, now);
         true
     }
 
@@ -462,14 +479,17 @@ impl Editor {
                 .or_else(|| hit_test::mark_at(doc, at, reach, None, measure))
                 .or_else(|| hit_test::outline_around(doc, at)),
             Tool::Number => hit_test::badge_at(doc, at, 0.0),
-            Tool::Pen | Tool::Crop | Tool::Resize => None,
+            // These go over lines of text that lie close together, where taking hold of the last mark would
+            // uncover what it hides.
+            Tool::Pen | Tool::Highlight | Tool::Obfuscate | Tool::Crop | Tool::Resize => None,
             own => hit_test::mark_at(doc, at, reach, Some(own), measure),
         }
     }
 
     fn selected_handle(&self, pointer: Pointer) -> Option<Handle> {
         let mark = self.selection.and_then(|id| self.document().mark(id))?;
-        hit_test::handle_at(mark, pointer.at, HANDLE_DISTANCE * pointer.unit)
+        let reach = if self.tool == Tool::Select { HANDLE_DISTANCE } else { HANDLE_DISTANCE_WHILE_DRAWING };
+        hit_test::handle_at(mark, pointer.at, reach * pointer.unit)
     }
 
     pub fn moved(&mut self, pointer: Pointer, measure: &dyn TextMeasure) {
@@ -508,7 +528,9 @@ impl Editor {
                     let to = clamped(from.offset(at.x - start.x, at.y - start.y), &crop);
                     hit_test::drag_handle(mark, *handle, to, shift);
                 }
-                self.draft = Some(draft);
+                if !draft.mark(*id).is_some_and(|mark| is_invisible(&mark.shape)) {
+                    self.draft = Some(draft);
+                }
             }
             Gesture::Crop { start, before, part } => {
                 self.crop_frame = dragged_frame(*part, before, &crop, *start, pointer);
@@ -545,12 +567,7 @@ impl Editor {
     ) -> Option<Shape> {
         let straight = if shift { to.snapped_to_45(start) } else { to };
         let area = Rect::from_corners(start, if shift { to.squared_with(start) } else { to });
-        // A level swipe along a line of text would leave a mark that nobody can see.
-        let is_flat = area.width() < 1.0 || area.height() < 1.0;
-        if is_flat && matches!(self.tool, Tool::Highlight | Tool::Obfuscate) {
-            return None;
-        }
-        Some(match self.tool {
+        let shape = match self.tool {
             Tool::Arrow => Shape::Arrow { from: start, to: straight },
             Tool::Line => Shape::Line { from: start, to: straight },
             Tool::Rectangle => Shape::Rectangle(area),
@@ -560,7 +577,8 @@ impl Editor {
             Tool::Obfuscate => Shape::Obfuscate { area, seed: id.wrapping_mul(0x9E37_79B9) },
             Tool::Bubble => Shape::Bubble { tip: start, origin: self.centred_box(to, measure), text: String::new() },
             Tool::Select | Tool::Number | Tool::Text | Tool::Crop | Tool::Resize => return None,
-        })
+        };
+        (!is_invisible(&shape)).then_some(shape)
     }
 
     fn with_mark(&self, id: MarkId, shape: Shape) -> Document {
@@ -622,7 +640,8 @@ impl Editor {
             }
             _ if self.draft.is_some() => {
                 self.commit_draft(None, now);
-                self.selection = (self.tool != Tool::Pen).then_some(id);
+                let is_done = matches!(self.tool, Tool::Pen | Tool::Highlight | Tool::Obfuscate);
+                self.selection = (!is_done).then_some(id);
             }
             _ => {}
         }
@@ -695,9 +714,8 @@ impl Editor {
     /// Keeps the typed text. A mark without any text disappears. Returns whether anything changed.
     pub fn finish_text(&mut self, now: Duration) -> bool {
         let Some(Typing { id }) = self.typing.take() else { return false };
-        let empty = |m: &Mark| matches!(&m.shape, Shape::Text { text, .. } | Shape::Bubble { text, .. } if text.trim().is_empty());
         if let Some(draft) = &mut self.draft
-            && draft.mark(id).is_some_and(empty)
+            && draft.mark(id).is_some_and(Mark::is_empty_text)
         {
             draft.remove(id);
             self.selection = None;
@@ -723,7 +741,7 @@ impl Editor {
             .map(|(e, _)| e);
         let part = match corner.or_else(|| side_at(&frame, pointer.at, reach)) {
             Some(edge) => CropPart::Edge(edge),
-            None if frame.contains(pointer.at) && self.crop_frame != self.document().crop => CropPart::Inside,
+            None if frame.contains(pointer.at) && self.has_open_crop() => CropPart::Inside,
             None => CropPart::New,
         };
         self.gesture = Gesture::Crop { start: pointer.at, before: self.crop_frame, part };
@@ -749,14 +767,26 @@ impl Editor {
         self.finish_text(now);
         let mut doc = self.document().clone();
         doc.resize_to_width(width);
-        self.history.commit(doc, Some(Step::Resize), now);
+        self.history.commit(doc, None, now);
     }
 
-    pub fn resize_to_height(&mut self, height: u32, now: Duration) {
+    /// Changes the size while the width is being typed. `finish_number` ends that.
+    pub fn type_width(&mut self, width: u32, now: Duration) {
+        self.type_length(now, |doc| doc.resize_to_width(width));
+    }
+
+    /// Changes the size while the height is being typed. `finish_number` ends that.
+    pub fn type_height(&mut self, height: u32, now: Duration) {
+        self.type_length(now, |doc| doc.resize_to_height(height));
+    }
+
+    fn type_length(&mut self, now: Duration, resize: impl FnOnce(&mut Document)) {
         self.finish_text(now);
-        let mut doc = self.document().clone();
-        doc.resize_to_height(height);
-        self.history.commit(doc, Some(Step::Resize), now);
+        self.history.retype(Step::Resize, |before| {
+            let mut doc = before.clone();
+            resize(&mut doc);
+            doc
+        });
     }
 
     // Commands
@@ -770,12 +800,17 @@ impl Editor {
         if self.typing.is_some() && !self.finish_text(Duration::ZERO) {
             return;
         }
+        // The frame is not a step yet, so taking it back must not take a mark along.
+        if self.has_open_crop() {
+            self.crop_frame = self.document().crop;
+            return;
+        }
         self.history.undo();
         self.after_time_travel();
     }
 
     pub fn redo(&mut self) {
-        if self.draft.is_none() && self.gesture == Gesture::None {
+        if self.draft.is_none() && self.gesture == Gesture::None && !self.has_open_crop() {
             self.history.redo();
             self.after_time_travel();
         }
@@ -860,7 +895,7 @@ impl Editor {
                 let frame = Rect::from(self.crop_frame);
                 return match side_at(&frame, pointer.at, HANDLE_DISTANCE * pointer.unit) {
                     Some(edge) => Cursor::Resize(edge),
-                    None if frame.contains(pointer.at) && self.crop_frame != self.document().crop => Cursor::Move,
+                    None if frame.contains(pointer.at) && self.has_open_crop() => Cursor::Move,
                     None => Cursor::Cross,
                 };
             }
@@ -889,6 +924,12 @@ impl Editor {
         }
         self.selected_tool().map(|tool| format!("{} selected", tool.name()).into())
     }
+}
+
+/// Whether nobody can see the shape, for example after a level swipe along a line of text.
+fn is_invisible(shape: &Shape) -> bool {
+    let (Shape::Highlight(area) | Shape::Obfuscate { area, .. }) = shape else { return false };
+    area.width() < 1.0 || area.height() < 1.0
 }
 
 fn exists(doc: &Document, id: MarkId) -> bool {

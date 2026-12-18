@@ -4,7 +4,7 @@ use crate::{
     action::Tool,
     document::{Document, Mark, MarkId, Shape, TextMeasure, badge_reaches},
     geometry::{Point, Rect},
-    style::{BADGE_RING, BUBBLE_TAIL_RATIO},
+    style::{ARROW_HEAD_LENGTH, ARROW_HEAD_WIDTH, BADGE_RING, BUBBLE_TAIL_RATIO},
 };
 
 /// A place where a mark can be grabbed to change its form.
@@ -81,8 +81,16 @@ pub fn handles(mark: &Mark) -> Vec<(Handle, Point)> {
     }
 }
 
-/// The handle closest to `p` within `reach`.
+/// The handle closest to `p` within `reach`. Inside an area the handles leave the middle free, where it is moved.
 pub fn handle_at(mark: &Mark, p: Point, reach: f32) -> Option<Handle> {
+    let reach = match &mark.shape {
+        Shape::Rectangle(r) | Shape::Ellipse(r) | Shape::Highlight(r) | Shape::Obfuscate { area: r, .. }
+            if r.contains(p) =>
+        {
+            reach.min(r.width().min(r.height()) / 4.0)
+        }
+        _ => reach,
+    };
     handles(mark)
         .into_iter()
         .map(|(handle, at)| (handle, at.distance(p)))
@@ -124,6 +132,17 @@ pub fn tool_for(shape: &Shape) -> Tool {
     }
 }
 
+fn is_on_arrow_head(p: Point, from: Point, to: Point, stroke: f32, reach: f32) -> bool {
+    let length = from.distance(to).max(0.01);
+    let (x, y) = ((from.x - to.x) / length, (from.y - to.y) / length);
+    let (dx, dy) = (p.x - to.x, p.y - to.y);
+    // How far behind the tip, and how far beside the line.
+    let (back, beside) = (dx * x + dy * y, (dx * y - dy * x).abs());
+    let head = stroke * ARROW_HEAD_LENGTH;
+    let half = stroke * ARROW_HEAD_WIDTH / 2.0 * (back / head).clamp(0.0, 1.0);
+    (-reach..=head + reach).contains(&back) && beside <= half + reach
+}
+
 /// Whether `p` touches what the mark paints. The inside of an outline does not count.
 pub fn touches(mark: &Mark, p: Point, reach: f32, scale: f32, measure: &dyn TextMeasure) -> bool {
     let stroke = mark.size.stroke() * scale / 2.0 + reach;
@@ -131,8 +150,8 @@ pub fn touches(mark: &Mark, p: Point, reach: f32, scale: f32, measure: &dyn Text
     let in_text_box = || mark.text_box(scale, measure).is_some_and(|b| b.inflate(reach).contains(p));
     match &mark.shape {
         Shape::Arrow { from, to } => {
-            // The head is three line widths wide.
-            p.distance_to_segment(*from, *to) <= stroke || p.distance(*to) <= stroke * 1.5
+            p.distance_to_segment(*from, *to) <= stroke
+                || is_on_arrow_head(p, *from, *to, mark.size.stroke() * scale, reach)
         }
         Shape::Line { from, to } => p.distance_to_segment(*from, *to) <= stroke,
         Shape::Pen(points) => match points.as_slice() {

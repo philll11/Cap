@@ -107,6 +107,11 @@ impl Shortcut {
         if self.key == vk::CANCEL { Self { key: vk::PAUSE, ..self } } else { self }
     }
 
+    /// The key that Windows watches for, which undoes `normalised`.
+    pub const fn watched_key(self) -> u16 {
+        if self.ctrl && self.key == vk::PAUSE { vk::CANCEL } else { self.key }
+    }
+
     /// The keys as they appear on screen. `typed` gives the character a layout-dependent key types.
     pub fn caps(&self, typed: impl Fn(u16) -> Option<String>) -> Vec<String> {
         let mut caps: Vec<String> = [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")]
@@ -258,6 +263,9 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             if key == vk::F12 {
                 return Verdict::Refuse("Windows reserves F12. Choose another.");
             }
+            if ctrl && key == vk::SCROLL_LOCK {
+                return Verdict::Refuse("Windows takes these keys for Ctrl + Pause. Choose another.");
+            }
             let stands_alone = matches!(key, vk::PRINT_SCREEN | vk::PAUSE | vk::SCROLL_LOCK | vk::F1..=vk::F24);
             if unmodified && !stands_alone {
                 return Verdict::Refuse("Add Ctrl or Alt. Without them, this key would stop working in other apps.");
@@ -273,6 +281,9 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             }
         }
         Scope::Editor => {
+            if key == vk::PRINT_SCREEN {
+                return Verdict::Refuse("Print Screen only works for captures. Choose another.");
+            }
             if unmodified && matches!(key, vk::ESCAPE | vk::ENTER | vk::SPACE | vk::TAB | vk::LEFT..=vk::DOWN) {
                 return Verdict::Refuse("This key has a fixed use in the editor. Choose another.");
             }
@@ -310,6 +321,13 @@ mod tests {
     }
 
     #[test]
+    fn windows_watches_for_the_key_that_the_keyboard_sends() {
+        assert_eq!(parse("Ctrl+Pause").watched_key(), vk::CANCEL);
+        assert_eq!(parse("Shift+Pause").watched_key(), vk::PAUSE);
+        assert_eq!(parse("Ctrl+F11").watched_key(), vk::F11);
+    }
+
+    #[test]
     fn nonsense_is_refused() {
         for text in
             ["", "+", "Ctrl", "Ctrl+", "Ctrl+Ctrl+A", "Win+A", "F25", "F0", "F+1", "Num10", "Vk0x00", "Vk0x+1", "AB"]
@@ -332,7 +350,18 @@ mod tests {
         for fine in ["PrintScreen", "Shift+PrintScreen", "Pause", "Alt+F9", "Ctrl+Shift+S", "F13"] {
             assert_eq!(global(fine), Verdict::Fine, "{fine}");
         }
-        for refused in ["A", "Shift+A", "Space", "Delete", "Num5", "F12", "Alt+Tab", "Alt+F4", "Ctrl+Alt+Delete"] {
+        for refused in [
+            "A",
+            "Shift+A",
+            "Space",
+            "Delete",
+            "Num5",
+            "F12",
+            "Alt+Tab",
+            "Alt+F4",
+            "Ctrl+Alt+Delete",
+            "Ctrl+ScrollLock",
+        ] {
             assert!(matches!(global(refused), Verdict::Refuse(_)), "{refused}");
         }
         for warned in ["F5", "Ctrl+S", "Ctrl+Alt+E"] {
@@ -346,7 +375,19 @@ mod tests {
         for fine in ["A", "Shift+A", "Delete", "F12", "Ctrl+Enter", "Ctrl+5", "Ctrl+Left"] {
             assert_eq!(editor(fine), Verdict::Fine, "{fine}");
         }
-        for refused in ["Esc", "Enter", "Shift+Enter", "Space", "Left", "Shift+Left", "5", "Num5", "Alt+Space"] {
+        for refused in [
+            "Esc",
+            "Enter",
+            "Shift+Enter",
+            "Space",
+            "Left",
+            "Shift+Left",
+            "5",
+            "Num5",
+            "Alt+Space",
+            "PrintScreen",
+            "Shift+PrintScreen",
+        ] {
             assert!(matches!(editor(refused), Verdict::Refuse(_)), "{refused}");
         }
     }

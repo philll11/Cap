@@ -50,7 +50,7 @@ fn paints(m: &Mark, scale: f32, p: Point) -> bool {
     match &m.shape {
         Shape::Arrow { from, to } => {
             p.distance_to_segment(*from, *to) <= stroke / 2.0
-                || wedge(p, *from, *to, (3.5 * stroke).min(from.distance(*to)), 3.0 * stroke)
+                || (from != to && wedge(p, *from, *to, 4.4 * stroke, 4.0 * stroke))
         }
         Shape::Line { from, to } => p.distance_to_segment(*from, *to) <= stroke / 2.0,
         Shape::Rectangle(r) => r.inflate(o).contains(p) && !strictly(&r.inflate(-o), p),

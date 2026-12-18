@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     geometry::{Point, PxRect, Rect},
     numbering::{Label, Numbers},
-    style::{BADGE_RING, BUBBLE_TAIL_RATIO, Color, Size, TEXT_PADDING_RATIO},
+    style::{ARROW_HEAD_LENGTH, ARROW_HEAD_WIDTH, BADGE_RING, BUBBLE_TAIL_RATIO, Color, Size, TEXT_PADDING_RATIO},
 };
 
 pub type MarkId = u32;
@@ -92,6 +92,11 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// Whether this is a text or speech bubble that nothing was typed in.
+    pub fn is_empty_text(&self) -> bool {
+        matches!(&self.shape, Shape::Text { text, .. } | Shape::Bubble { text, .. } if text.trim().is_empty())
+    }
+
     /// The box around a text or speech bubble.
     pub fn text_box(&self, scale: f32, measure: &dyn TextMeasure) -> Option<Rect> {
         let (Shape::Text { origin, text } | Shape::Bubble { origin, text, .. }) = &self.shape else { return None };
@@ -107,8 +112,13 @@ impl Mark {
         let stroke = self.size.stroke() * scale;
         let text_box = || self.text_box(scale, measure).unwrap_or_default();
         match &self.shape {
-            // The head of an arrow is wider than its line.
-            Shape::Arrow { from, to } => Rect::from_corners(*from, *to).inflate(stroke * 3.0),
+            Shape::Arrow { from, to } => {
+                // The head keeps its size on a short arrow, and then reaches back past the start.
+                let back = stroke * ARROW_HEAD_LENGTH / from.distance(*to).max(0.01);
+                let end = Point::new(to.x - (to.x - from.x) * back, to.y - (to.y - from.y) * back);
+                let line = Rect::from_corners(*from, *to);
+                line.union(&Rect::from_corners(*to, end)).inflate(stroke * ARROW_HEAD_WIDTH / 2.0)
+            }
             Shape::Line { from, to } => Rect::from_corners(*from, *to).inflate(stroke),
             Shape::Rectangle(r) | Shape::Ellipse(r) => r.inflate(self.size.outline() * scale),
             Shape::Pen(points) => bounds_of(points).inflate(stroke),
@@ -242,8 +252,14 @@ impl Document {
         self.marks.iter_mut().find(|m| m.id == id)
     }
 
-    pub fn has_marks(&self) -> bool {
-        !self.marks.is_empty() || !self.numbers.is_empty()
+    /// Whether the saved images would be the same. A text without any characters does not show.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let shows = |m: &&Mark| !m.is_empty_text();
+        Arc::ptr_eq(&self.image, &other.image)
+            && self.crop == other.crop
+            && self.output_size() == other.output_size()
+            && self.marks.iter().filter(shows).eq(other.marks.iter().filter(shows))
+            && self.numbers.labels().eq(other.numbers.labels())
     }
 
     /// Removes a mark or a badge.

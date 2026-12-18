@@ -106,6 +106,9 @@ pub const TEXT_PADDING_RATIO: f32 = 0.36;
 pub const CORNER_RADIUS: f32 = 4.0;
 /// Width of a speech bubble's tail where it meets the box, as a share of the font size.
 pub const BUBBLE_TAIL_RATIO: f32 = 0.9;
+/// Size of the head of an arrow, as shares of the width of its line.
+pub const ARROW_HEAD_LENGTH: f32 = 4.4;
+pub const ARROW_HEAD_WIDTH: f32 = 4.0;
 
 #[cfg(test)]
 mod tests {

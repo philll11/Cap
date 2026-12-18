@@ -126,7 +126,6 @@ impl Picker {
         if to == self.pointer {
             return Reply::Nothing;
         }
-        let before = (self.highlighted(), self.shows_magnifier());
         let (dx, dy) = (to.x - self.pointer.x, to.y - self.pointer.y);
         self.pointer = to;
         match &mut self.state {
@@ -143,8 +142,7 @@ impl Picker {
             State::Dragging { anchor } if self.space_held => *anchor = PxPoint::new(anchor.x + dx, anchor.y + dy),
             State::Dragging { .. } | State::Hover => {}
         }
-        let after = (self.highlighted(), self.shows_magnifier());
-        if before == after && !after.1 { Reply::Nothing } else { Reply::Redraw }
+        Reply::Redraw
     }
 
     /// `at` is the position in the press event itself, which can differ from the last move.
@@ -227,6 +225,7 @@ mod tests {
     fn enter_takes_the_focused_window_until_the_pointer_moves() {
         let mut p = picker();
         assert_eq!(p.key(Key::Enter), Reply::Capture(Choice::Window(BACK)));
+        assert_eq!(p.pointer_moved(at(122, 121)), Reply::Redraw);
         assert_eq!(p.pointer_moved(at(122, 121)), Reply::Nothing);
         assert_eq!(p.choice(), Choice::Window(BACK));
         assert_eq!(p.pointer_moved(at(130, 120)), Reply::Redraw);

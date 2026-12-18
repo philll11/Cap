@@ -5,38 +5,22 @@ use std::time::Duration;
 /// Steps of the same kind within this time of each other become one.
 const BURST: Duration = Duration::from_millis(600);
 
-#[derive(Clone, Debug)]
-struct Entry<T> {
-    state: T,
-    /// Differs for every state that ever existed, so "is this what was saved" is one comparison.
-    revision: u64,
-}
-
 /// `K` names the kind of a step, for example "move mark 3".
 #[derive(Clone, Debug)]
 pub struct History<T, K> {
-    current: Entry<T>,
-    undo: Vec<Entry<T>>,
-    redo: Vec<Entry<T>>,
-    last_revision: u64,
-    saved_revision: u64,
+    current: T,
+    undo: Vec<T>,
+    redo: Vec<T>,
     burst: Option<(K, Duration)>,
 }
 
 impl<T: PartialEq, K: PartialEq> History<T, K> {
     pub fn new(state: T) -> Self {
-        Self {
-            current: Entry { state, revision: 0 },
-            undo: Vec::new(),
-            redo: Vec::new(),
-            last_revision: 0,
-            saved_revision: 0,
-            burst: None,
-        }
+        Self { current: state, undo: Vec::new(), redo: Vec::new(), burst: None }
     }
 
     pub fn current(&self) -> &T {
-        &self.current.state
+        &self.current
     }
 
     /// Records a finished step. Returns whether anything changed.
@@ -44,19 +28,31 @@ impl<T: PartialEq, K: PartialEq> History<T, K> {
     /// With a `kind`, steps of that kind that follow each other quickly are undone together.
     /// `now` is the time since any fixed moment.
     pub fn commit(&mut self, state: T, kind: Option<K>, now: Duration) -> bool {
-        if state == self.current.state {
-            return false;
-        }
         let joins = matches!((&self.burst, &kind), (Some((last, at)), Some(new))
             if last == new && now.saturating_sub(*at) <= BURST);
-        if joins && let Some(before) = self.undo.pop_if(|before| before.state == state) {
+        self.record(state, kind, joins, now)
+    }
+
+    /// Records a value that is still being typed. `change` always gets the state from before the typing began, so
+    /// "50" does the same as "5" and then "50". The typing goes on until `end_burst` or a step of another kind.
+    pub fn retype(&mut self, kind: K, change: impl FnOnce(&T) -> T) -> bool {
+        let joins = self.burst.as_ref().is_some_and(|(last, _)| *last == kind);
+        let before = self.undo.last().filter(|_| joins).unwrap_or(&self.current);
+        let state = change(before);
+        self.record(state, Some(kind), joins, Duration::ZERO)
+    }
+
+    fn record(&mut self, state: T, kind: Option<K>, joins: bool, now: Duration) -> bool {
+        if state == self.current {
+            return false;
+        }
+        if joins && let Some(before) = self.undo.pop_if(|before| *before == state) {
             // The burst ended where it began, for example after a nudge there and back.
             self.current = before;
             self.burst = None;
             return true;
         }
-        self.last_revision += 1;
-        let previous = std::mem::replace(&mut self.current, Entry { state, revision: self.last_revision });
+        let previous = std::mem::replace(&mut self.current, state);
         if !joins {
             self.undo.push(previous);
         }
@@ -90,15 +86,6 @@ impl<T: PartialEq, K: PartialEq> History<T, K> {
     /// Ends a burst, so that the next step is undone on its own.
     pub fn end_burst(&mut self) {
         self.burst = None;
-    }
-
-    pub fn mark_saved(&mut self) {
-        self.saved_revision = self.current.revision;
-        self.burst = None;
-    }
-
-    pub fn is_saved(&self) -> bool {
-        self.saved_revision == self.current.revision
     }
 }
 
@@ -141,10 +128,8 @@ mod tests {
     fn a_burst_that_cancels_itself_out_leaves_nothing() {
         let mut h = History::new(0);
         h.commit(1, None, ms(0));
-        h.mark_saved();
         h.commit(2, Some("nudge"), ms(100));
         assert!(h.commit(1, Some("nudge"), ms(200)));
-        assert!(h.is_saved());
         h.commit(2, Some("nudge"), ms(300));
         assert!(h.undo() && *h.current() == 1);
         assert!(h.undo() && *h.current() == 0);
@@ -152,28 +137,27 @@ mod tests {
     }
 
     #[test]
-    fn saving_is_remembered_across_undo() {
-        let mut h: History<i32, ()> = History::new(0);
-        assert!(h.is_saved());
-        h.commit(1, None, ms(0));
-        h.mark_saved();
-        h.commit(2, None, ms(1));
-        assert!(!h.is_saved());
-        h.undo();
-        assert!(h.is_saved());
-        h.undo();
-        h.commit(1, None, ms(2));
-        assert!(!h.is_saved());
+    fn typing_starts_over_from_what_was_there_before() {
+        let mut h = History::new(vec![1]);
+        let add = |n: i32| move |before: &Vec<i32>| [before.as_slice(), &[n]].concat();
+        assert!(h.retype("number", add(5)));
+        assert!(h.retype("number", add(50)));
+        assert_eq!(*h.current(), [1, 50]);
+        h.end_burst();
+        h.retype("number", add(7));
+        assert_eq!(*h.current(), [1, 50, 7]);
+        assert!(h.undo() && *h.current() == [1, 50]);
+        assert!(h.undo() && *h.current() == [1]);
+        assert!(!h.undo());
     }
 
     #[test]
-    fn a_step_after_saving_never_joins_the_saved_state() {
+    fn a_step_after_the_end_of_a_burst_stands_alone() {
         let mut h = History::new(0);
         h.commit(1, Some("nudge"), ms(0));
-        h.mark_saved();
+        h.end_burst();
         h.commit(2, Some("nudge"), ms(10));
         h.undo();
         assert_eq!(*h.current(), 1);
-        assert!(h.is_saved());
     }
 }

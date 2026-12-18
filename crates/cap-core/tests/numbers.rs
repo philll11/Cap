@@ -45,16 +45,8 @@ impl Model {
         }
         panic!()
     }
-    /// A series that counts on from the one before it in the same colour belongs to it.
-    fn join(&mut self, s: usize) {
-        if s > 0
-            && self.series[s - 1].0 + self.series[s - 1].2.len() as u32 == self.series[s].0
-            && self.series[s - 1].1 == self.series[s].1
-        {
-            let (.., badges) = self.series.remove(s);
-            self.series[s - 1].2.extend(badges);
-        }
-    }
+    /// Only the last series can be empty, and a series that counts on from the one before it in the same colour
+    /// belongs to it.
     fn tidy(&mut self) {
         let n = self.series.len();
         let mut i = 0;
@@ -62,6 +54,13 @@ impl Model {
             i += 1;
             i == n || !s.2.is_empty()
         });
+        for s in (1..self.series.len()).rev() {
+            let (before, series) = (&self.series[s - 1], &self.series[s]);
+            if before.0 + before.2.len() as u32 == series.0 && before.1 == series.1 {
+                let (.., badges) = self.series.remove(s);
+                self.series[s - 1].2.extend(badges);
+            }
+        }
     }
     fn shown(&self) -> Vec<(MarkId, u32, Color)> {
         self.series.iter().flat_map(|s| s.2.iter().enumerate().map(move |(i, id)| (*id, s.0 + i as u32, s.1))).collect()
@@ -111,11 +110,12 @@ proptest! {
                     let v = v.min(MAX_START);
                     let (s, b) = m.find(id);
                     if m.series[s].0 + b as u32 != v {
-                        if b == 0 { m.series[s].0 = v; m.join(s); } else {
+                        if b == 0 { m.series[s].0 = v; } else {
                             let tail = m.series[s].2.split_off(b);
                             let c = m.series[s].1;
                             m.series.insert(s + 1, (v, c, tail));
                         }
+                        m.tidy();
                     }
                 }
                 Op::Restart(v) => {
@@ -124,7 +124,7 @@ proptest! {
                     let v = v.min(MAX_START);
                     prop_assert_eq!(n.next(), v);
                     if m.next() != v {
-                        if m.series.last().is_some_and(|s| s.2.is_empty()) { m.series.last_mut().unwrap().0 = v; m.join(m.series.len() - 1); }
+                        if m.series.last().is_some_and(|s| s.2.is_empty()) { m.series.last_mut().unwrap().0 = v; m.tidy(); }
                         else { m.series.push((v, look.0, vec![])) }
                     }
                 }
@@ -133,10 +133,12 @@ proptest! {
                     n.restyle(id, Some(Color::ALL[c]), None);
                     let (s, _) = m.find(id);
                     m.series[s].1 = Color::ALL[c];
+                    m.tidy();
                 }
                 Op::RestyleCurrent(c) => {
                     n.restyle_current(Some(Color::ALL[c]), None);
                     if let Some(s) = m.series.last_mut() { s.1 = Color::ALL[c]; }
+                    m.tidy();
                 }
                 _ => {}
             }

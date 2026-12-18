@@ -100,7 +100,7 @@ impl Numbers {
         match self.series.last_mut() {
             Some(current) if current.badges.is_empty() => {
                 current.start = number;
-                self.rejoin(self.series.len() - 1);
+                self.tidy();
             }
             _ => self.series.push(Series { start: number, color, size, badges: Vec::new() }),
         }
@@ -116,23 +116,12 @@ impl Numbers {
         }
         if b == 0 {
             series.start = number;
-            self.rejoin(s);
         } else {
             let badges = series.badges.split_off(b);
             let tail = Series { start: number, color: series.color, size: series.size, badges };
             self.series.insert(s + 1, tail);
         }
-    }
-
-    /// Makes a series part of the one before it when it counts on from there with the same look.
-    /// Typing a wrong number and then the right one would otherwise leave a split that nobody can see.
-    fn rejoin(&mut self, s: usize) {
-        let Some([before, series]) = s.checked_sub(1).and_then(|first| self.series.get_mut(first..=s)) else { return };
-        let follows = before.start + before.badges.len() as u32 == series.start;
-        if follows && before.color == series.color && before.size == series.size {
-            before.badges.append(&mut series.badges);
-            self.series.remove(s);
-        }
+        self.tidy();
     }
 
     pub fn move_by(&mut self, id: MarkId, dx: f32, dy: f32) {
@@ -146,7 +135,7 @@ impl Numbers {
         let found = self.position(id);
         if let Some((s, b)) = found {
             self.series[s].badges.remove(b);
-            self.drop_finished();
+            self.tidy();
         }
         found.is_some()
     }
@@ -156,13 +145,14 @@ impl Numbers {
         for series in &mut self.series {
             series.badges.retain(|b| kept.contains(&b.id));
         }
-        self.drop_finished();
+        self.tidy();
     }
 
     /// Changes the look of the series that contains `id`.
     pub fn restyle(&mut self, id: MarkId, color: Option<Color>, size: Option<Size>) {
         if let Some((s, _)) = self.position(id) {
             self.series[s].restyle(color, size);
+            self.tidy();
         }
     }
 
@@ -170,6 +160,7 @@ impl Numbers {
     pub fn restyle_current(&mut self, color: Option<Color>, size: Option<Size>) {
         if let Some(current) = self.series.last_mut() {
             current.restyle(color, size);
+            self.tidy();
         }
     }
 
@@ -180,11 +171,22 @@ impl Numbers {
             .find_map(|(s, series)| series.badges.iter().position(|b| b.id == id).map(|b| (s, b)))
     }
 
+    /// Drops empty series, and joins neighbours that count on from each other with the same look.
+    ///
+    /// Nobody can see a split between such neighbours, but deleting a badge would leave a gap there.
     /// An empty series only has a meaning at the end, where it holds the number of the next badge.
-    fn drop_finished(&mut self) {
+    fn tidy(&mut self) {
         let last = self.series.pop();
         self.series.retain(|s| !s.badges.is_empty());
         self.series.extend(last);
+        self.series.dedup_by(|series, before| {
+            let follows = before.start + before.badges.len() as u32 == series.start;
+            let joins = follows && before.color == series.color && before.size == series.size;
+            if joins {
+                before.badges.append(&mut series.badges);
+            }
+            joins
+        });
     }
 }
 
@@ -238,6 +240,26 @@ mod tests {
         assert_eq!(shown(&n), [(2, 1), (3, 2), (4, 3)]);
         n.restyle(2, Some(Color::Blue), None);
         assert!(n.labels().all(|l| l.color == Color::Blue));
+    }
+
+    #[test]
+    fn changing_the_first_number_joins_the_badges_behind_it() {
+        let mut n = placed(4);
+        n.set_number(3, 7);
+        n.set_number(1, 5);
+        assert_eq!(shown(&n), [(1, 5), (2, 6), (3, 7), (4, 8)]);
+        n.remove(2);
+        assert_eq!(shown(&n), [(1, 5), (3, 6), (4, 7)]);
+    }
+
+    #[test]
+    fn a_deletion_that_makes_two_series_meet_joins_them() {
+        let mut n = placed(5);
+        n.set_number(4, 3);
+        assert_eq!(shown(&n), [(1, 1), (2, 2), (3, 3), (4, 3), (5, 4)]);
+        n.remove(3);
+        n.remove(1);
+        assert_eq!(shown(&n), [(2, 1), (4, 2), (5, 3)]);
     }
 
     #[test]

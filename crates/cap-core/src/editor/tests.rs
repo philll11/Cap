@@ -41,6 +41,10 @@ fn numbers(e: &Editor) -> Vec<(f32, u32)> {
     e.view().numbers.labels().map(|l| (l.center.x, l.number)).collect()
 }
 
+fn has_marks(e: &Editor) -> bool {
+    !e.document().marks.is_empty() || !e.document().numbers.is_empty()
+}
+
 fn text(e: &Editor) -> Option<String> {
     e.document().marks.iter().find_map(|m| match &m.shape {
         Shape::Text { text, .. } | Shape::Bubble { text, .. } => Some(text.clone()),
@@ -139,7 +143,7 @@ fn the_next_number_field_restarts() {
     let mut e = editor(Tool::Number);
     click(&mut e, 100.0, 100.0);
     click(&mut e, 200.0, 100.0);
-    e.set_number(1, T0);
+    e.type_number(1, T0);
     click(&mut e, 300.0, 100.0);
     assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (300.0, 1)]);
 }
@@ -170,7 +174,7 @@ fn a_click_with_a_drawing_tool_leaves_nothing_behind() {
     for tool in [Tool::Arrow, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Pen, Tool::Highlight, Tool::Obfuscate] {
         let mut e = editor(tool);
         click(&mut e, 100.0, 100.0);
-        assert!(!e.document().has_marks(), "{}", tool.name());
+        assert!(!has_marks(&e), "{}", tool.name());
         assert!(!e.can_undo(), "{}", tool.name());
     }
 }
@@ -183,7 +187,7 @@ fn every_drawing_tool_leaves_one_mark_and_one_undo_step() {
         assert_eq!(e.document().marks.len(), 1, "{}", tool.name());
         assert_eq!(hit_test::tool_for(&e.document().marks[0].shape), tool);
         e.undo();
-        assert!(!e.document().has_marks());
+        assert!(!has_marks(&e));
     }
 }
 
@@ -237,7 +241,7 @@ fn empty_text_disappears_without_an_undo_step() {
     click(&mut e, 100.0, 100.0);
     e.set_text("  \n ");
     e.finish_text(T0);
-    assert!(!e.document().has_marks());
+    assert!(!has_marks(&e));
     assert!(!e.can_undo());
 }
 
@@ -332,7 +336,7 @@ fn quick_nudges_are_one_step() {
     }
     e.undo();
     assert!(matches!(e.document().marks[0].shape, Shape::Rectangle(r) if r.left == 100.0));
-    assert!(e.document().has_marks());
+    assert!(has_marks(&e));
 }
 
 #[test]
@@ -626,4 +630,145 @@ fn a_level_drag_leaves_no_invisible_mark() {
         drag(&mut e, (100.0, 100.0), (400.0, 100.0));
         assert!(e.document().marks.is_empty(), "{} of no height: {:?}", tool.name(), e.document().marks);
     }
+}
+
+#[test]
+fn covers_on_neighbouring_lines_stay_apart() {
+    for tool in [Tool::Highlight, Tool::Obfuscate] {
+        let mut e = editor(tool);
+        // The second one starts next to the first, and the third one inside the second.
+        for (top, bottom) in [(100.0, 118.0), (120.0, 140.0), (136.0, 158.0)] {
+            drag(&mut e, (50.0, top), (300.0, bottom));
+        }
+        let areas: Vec<_> = e.document().marks.iter().map(|m| m.painted_bounds(1.0, M)).collect();
+        assert_eq!(areas.len(), 3, "{}", tool.name());
+        assert!(areas.iter().all(|r| r.width() > 250.0), "{}: {areas:?}", tool.name());
+    }
+}
+
+#[test]
+fn a_small_mark_can_be_moved_by_its_middle() {
+    let mut e = editor(Tool::Highlight);
+    drag(&mut e, (100.0, 100.0), (120.0, 120.0));
+    e.set_tool(Tool::Select, M, T0);
+    click(&mut e, 110.0, 110.0);
+    drag(&mut e, (110.0, 110.0), (210.0, 160.0));
+    assert_eq!(rect(&e), Rect { left: 200.0, top: 150.0, right: 220.0, bottom: 170.0 });
+    drag(&mut e, (220.0, 170.0), (260.0, 190.0));
+    assert_eq!(rect(&e), Rect { left: 200.0, top: 150.0, right: 260.0, bottom: 190.0 });
+}
+
+#[test]
+fn undo_takes_back_the_crop_frame_before_any_mark() {
+    let mut e = editor(Tool::Number);
+    e.set_tool(Tool::Crop, M, T0);
+    assert!(!e.can_undo());
+    e.set_tool(Tool::Number, M, T0);
+    click(&mut e, 100.0, 100.0);
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    e.undo();
+    assert_eq!(e.crop_frame(), Some(PxRect::new(0, 0, 1000, 800)));
+    assert_eq!(numbers(&e), [(100.0, 1)]);
+    e.undo();
+    assert!(numbers(&e).is_empty());
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    assert!(e.can_undo(), "only a frame");
+}
+
+#[test]
+fn an_image_that_looks_the_same_counts_as_saved() {
+    let mut e = editor(Tool::Text);
+    click(&mut e, 100.0, 100.0);
+    assert!(e.typing().is_some() && e.is_saved(), "an empty text");
+    e.set_text("a");
+    assert!(!e.is_saved(), "a text that is being typed");
+    e.set_text("");
+    e.set_tool(Tool::Number, M, T0);
+    e.type_number(5, T0);
+    assert!(e.is_saved(), "another next number");
+    click(&mut e, 100.0, 100.0);
+    assert!(!e.is_saved());
+    click(&mut e, 100.0, 100.0);
+    e.delete(T0);
+    assert!(e.is_saved(), "a number that was deleted again");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    e.apply_crop(M, T0);
+    assert!(!e.is_saved(), "a crop");
+    e.resize_to_width(50, T0);
+    e.mark_saved();
+    e.resize_to_width(60, T0);
+    assert!(!e.is_saved(), "another size");
+}
+
+#[test]
+fn a_number_typed_digit_by_digit_leaves_later_numbers_alone() {
+    let mut e = editor(Tool::Number);
+    for x in [100.0, 200.0, 300.0, 400.0] {
+        click(&mut e, x, 100.0);
+    }
+    click(&mut e, 300.0, 100.0);
+    e.type_digit(7, ms(0));
+    click(&mut e, 100.0, 100.0);
+    e.type_digit(5, ms(5_000));
+    e.type_digit(0, ms(5_500));
+    assert_eq!(numbers(&e), [(100.0, 50), (200.0, 51), (300.0, 7), (400.0, 8)]);
+}
+
+#[test]
+fn a_length_typed_slowly_is_one_step_from_the_original_size() {
+    let mut e = editor_of(1600, 900, Tool::Number, 1.0);
+    e.set_tool(Tool::Resize, M, T0);
+    for (at, width) in [(0, 8), (700, 80), (1400, 800)] {
+        e.type_width(width, ms(at));
+    }
+    assert_eq!(e.document().output_size(), (800, 450));
+    e.finish_number();
+    e.type_height(90, ms(1500));
+    assert_eq!(e.document().output_size(), (160, 90));
+    e.undo();
+    assert_eq!(e.document().output_size(), (800, 450));
+    e.undo();
+    assert_eq!(e.document().output_size(), (1600, 900));
+    assert!(!e.can_undo());
+}
+
+#[test]
+fn a_cover_cannot_shrink_to_nothing() {
+    let mut e = editor(Tool::Obfuscate);
+    drag(&mut e, (100.0, 100.0), (200.0, 150.0));
+    e.set_tool(Tool::Select, M, T0);
+    click(&mut e, 150.0, 125.0);
+    drag(&mut e, (100.0, 125.0), (200.0, 125.0));
+    let area = rect(&e);
+    assert!(area.width() >= 1.0, "{area:?}");
+}
+
+#[test]
+fn the_whole_head_of_an_arrow_takes_a_click() {
+    let mut e = editor(Tool::Arrow);
+    e.set_size(Size::Large, T0);
+    drag(&mut e, (100.0, 100.0), (300.0, 100.0));
+    e.set_tool(Tool::Select, M, T0);
+    for (x, y, is_head) in [(270.0, 112.0, true), (270.0, 88.0, true), (290.0, 120.0, false), (250.0, 115.0, false)] {
+        e.escape(T0);
+        click(&mut e, x, y);
+        assert_eq!(!e.selection_handles().is_empty(), is_head, "at {x}, {y}");
+    }
+}
+
+#[test]
+fn redo_waits_while_a_crop_frame_is_drawn() {
+    let mut e = editor(Tool::Number);
+    click(&mut e, 100.0, 100.0);
+    e.undo();
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (50.0, 50.0), (150.0, 150.0));
+    assert!(!e.can_redo());
+    e.redo();
+    assert!(numbers(&e).is_empty());
+    e.undo();
+    e.redo();
+    assert_eq!(numbers(&e), [(100.0, 1)]);
 }
