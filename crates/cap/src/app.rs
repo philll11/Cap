@@ -405,18 +405,21 @@ impl App {
             Some(keys) => format!("Drag an area, click a window, or press {keys} again for the full screen."),
             None => "Drag an area or click a window.".to_owned(),
         };
-        let renderer = self.renderer.borrow().clone();
         let opens_editor = self.settings.borrow().after_capture.open_editor;
-        let opened = overlay::open(&renderer, frozen, &hint, opens_editor, |chosen| {
-            let Some(app) = app() else { return };
-            if let Some((frozen, choice)) = chosen {
-                app.deliver(frozen.cut(&choice));
-            }
-            app.free_memory_when_idle();
+        let mut frozen = Some(frozen);
+        let opened = self.draw(|renderer| {
+            // A first attempt uses the picture up.
+            let frozen = frozen.take().map_or_else(Frozen::take, Ok)?;
+            overlay::open(renderer, frozen, &hint, opens_editor, |chosen| {
+                let Some(app) = app() else { return };
+                if let Some((frozen, choice)) = chosen {
+                    app.deliver(frozen.cut(&choice));
+                }
+                app.free_memory_when_idle();
+            })
         });
         if let Err(error) = opened {
             tracing::error!(%error, "cannot show the overlay");
-            self.recover(&error);
             self.complain("The screen could not be frozen. Try again.");
         }
     }

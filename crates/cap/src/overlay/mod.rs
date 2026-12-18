@@ -338,7 +338,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 let next = scene(&s.picker, index, &s.panes[index].hint.1);
                 s.panes[index].paint(next)
             });
-            if matches!(painted, Some(Err(_))) {
+            if let Some(Err(error)) = painted {
+                tracing::error!(%error, "cannot paint the overlay");
                 cancel();
             }
         }
