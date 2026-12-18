@@ -78,6 +78,8 @@ pub struct App {
     settings: RefCell<Settings>,
     /// Off when the file exists but cannot be read, because saving could destroy good settings.
     keeps_settings: bool,
+    /// The last attempt to save the settings failed.
+    settings_failed: Cell<bool>,
     folders: Folders,
     renderer: RefCell<Rc<Renderer>>,
     hotkeys: RefCell<Hotkeys>,
@@ -190,6 +192,7 @@ impl App {
         let app = Self {
             settings: RefCell::new(settings),
             keeps_settings,
+            settings_failed: Cell::new(false),
             folders,
             renderer: RefCell::new(Rc::new(Renderer::new()?)),
             hotkeys: RefCell::new(Hotkeys::new(host.window())),
@@ -264,11 +267,17 @@ impl App {
             return;
         }
         let (settings, path) = (self.settings(), self.folders.settings.clone());
-        self.worker.run(move || {
-            if let Err(error) = settings.save(&path) {
-                tracing::error!(%error, "cannot save the settings");
-            }
-        });
+        run_on(
+            &self.worker,
+            move || settings.save(&path).inspect_err(|error| tracing::error!(%error, "cannot save the settings")),
+            |app, saved| {
+                // Settings change often, and one message is enough until saving works again.
+                let failed_before = app.settings_failed.replace(saved.is_err());
+                if saved.is_err() && !failed_before {
+                    app.complain("The settings could not be saved. Changes are lost when Cap closes.");
+                }
+            },
+        );
     }
 
     /// Registers the shortcuts from the settings with Windows. While a new one is being recorded, that has to wait.
