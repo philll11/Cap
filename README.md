@@ -33,10 +33,19 @@ You can check a download first.
 `SHA256SUMS.txt` on the releases page lists the checksum of every file, and the [GitHub CLI](https://cli.github.com) tells you whether a file was built from this repository:
 
 ```
-gh attestation verify Cap-0.1.0-setup-x64.exe --repo philll11/Cap
+gh attestation verify Cap-<version>-setup-x64.exe --repo philll11/Cap
 ```
 
 Smart App Control, which is on in some installations of Windows 11, blocks unsigned programs without a way around it.
+
+### Update or remove
+
+To update, run the new setup program.
+For the portable version, unpack the new one into a folder of its own and start it once by hand: it takes over from the old copy, also for the start at sign-in.
+Your settings stay.
+
+To remove Cap, uninstall it in the Windows settings.
+For the portable version, switch off **Start when I sign in to Windows** and give Print Screen back to Windows in **Preferences**, choose **Quit** from the icon, and delete the folder.
 
 ## Capture
 
@@ -54,8 +63,12 @@ On the frozen screen:
 - Press the **arrow keys** to move the pointer by one pixel, or hold **Space** while dragging to move the area.
 - Press **Esc** or the right mouse button to cancel.
 
+**Capture all screens** takes every monitor in one picture.
+It has no shortcut until you choose one in **Preferences**.
+
 The capture is on the clipboard straight away, and opens in the editor.
 Preferences has a switch for each of the two, and one to save every capture to a folder.
+That file shows the screen as it was captured, until you save from the editor.
 
 ## Edit
 
@@ -72,18 +85,24 @@ Preferences has a switch for each of the two, and one to save every capture to a
 **Ctrl + Enter** copies the result and closes the editor.
 
 **Numbers** count by themselves: every click places the next one.
-Delete one, and the others close the gap.
+Select one and press **Delete**, and the others close the gap.
 Select one and type a number, and the later ones follow on from it.
 Set **Next number** to 1 to start again.
 
 **Obfuscate** replaces an area with blocks that only know its average colour.
 Nothing of the original text is left to recover, unlike with ordinary blurring.
+The capture is on the clipboard before you cover anything, and the clipboard history of Windows (**Windows key + V**) may keep that first copy.
+
+**Text** ends with **Enter**, and **Shift + Enter** starts a new line.
 
 **Crop** and **Resize** change the copied and saved image, and cropped parts are not in it.
 
 ## Change the shortcuts
 
 Open **Preferences** from the icon next to the clock, and choose **Shortcuts**.
+Windows may keep the icon behind the arrow there, and you can drag it out to keep it in view.
+Starting Cap again opens Preferences too.
+
 Click a field and press the new keys.
 Cap tells you when another tool or another app already uses them.
 
@@ -98,9 +117,15 @@ Uninstalling Cap gives it back as well.
 
 Another screenshot tool may hold the key, for example Greenshot or ShareX.
 Close that program or change its shortcuts, or choose other keys for Cap.
+An amber dot on the Cap icon means that a shortcut is not available.
 
 While the window of a program that runs as administrator has the focus, such as Task Manager, Windows keeps the key to itself.
 **Alt + Print Screen** and **Ctrl + Print Screen** still work there, and so does a click on the Cap icon next to the clock.
+
+### A screenshot cannot be saved
+
+**Controlled folder access**, a protection against ransomware in Windows Security, can stop Cap from writing to Pictures.
+Allow Cap there, or choose another folder in **Preferences**.
 
 ## Privacy
 
@@ -136,7 +161,7 @@ cargo test --workspace
 | `vendor` | A copy of one dependency with two fixes, explained in [its own README](vendor/README.md) |
 
 `scripts/package.ps1` builds the installer and the portable version, and needs [cargo-about](https://github.com/EmbarkStudios/cargo-about).
-A tag such as `v0.1.0` makes GitHub build a draft release.
+A tag such as `v1.0.0` makes GitHub build a draft release, with the notes of that version from [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 
