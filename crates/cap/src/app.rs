@@ -225,7 +225,8 @@ impl App {
             retry: Timer::default(),
         };
         if let Some(text) = problem {
-            app.notices.show(Notice { text, is_error: true, ..Notice::default() });
+            // Not at once: Slint makes the tray icon when the first window opens, and gives up when it has no picture.
+            app.complain(&text);
         }
         Ok(app)
     }
