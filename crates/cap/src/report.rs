@@ -11,8 +11,9 @@ use std::{
 
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use windows::{
-    Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MESSAGEBOX_STYLE, MessageBoxW,
+    Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MESSAGEBOX_STYLE, MessageBoxW},
     },
     core::HSTRING,
 };
@@ -23,6 +24,7 @@ const LOGS_KEPT: usize = 7;
 
 /// Writes to one file per day in `folder`. Without a working folder the program runs without a log.
 pub fn start(folder: &Path) {
+    let _ = fs::create_dir_all(folder);
     let file = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("cap")
@@ -44,7 +46,10 @@ fn crashed(folder: &Path, info: &PanicHookInfo<'_>) {
         return;
     }
     let trace = std::backtrace::Backtrace::force_capture();
-    let report = write_report(folder, &format!("{info}\n\n{trace}\n"));
+    // The symbols of a release are in a file of their own, so the report needs addresses, and where they count from.
+    // SAFETY: a plain query about this program.
+    let base = unsafe { GetModuleHandleW(None) }.map_or(0, |program| program.0 as usize);
+    let report = write_report(folder, &format!("{info}\nLoaded at {base:#x}\n\n{trace:#}\n"));
     let place = report.map(|p| format!("\n\nThe details are in {}", p.display())).unwrap_or_default();
     say(&format!("{} found a fault in itself and has to stop.{place}", identity::NAME));
 }

@@ -34,7 +34,8 @@ pub enum Event {
     TaskbarCreated,
     Locked,
     Unlocked,
-    /// The person signs out, or an installer replaces the program. It has to stop right away.
+    /// The person signs out, or an installer replaces the program. Windows can stop the program as soon as this
+    /// event is handled.
     SessionEnds,
 }
 

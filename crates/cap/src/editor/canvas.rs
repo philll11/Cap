@@ -104,6 +104,8 @@ struct Painted {
 }
 
 pub struct Canvas {
+    /// The renderer whose graphics device holds everything below.
+    renderer: u64,
     size: (i32, i32),
     /// Physical pixels per logical pixel.
     unit: f32,
@@ -139,7 +141,7 @@ impl Canvas {
         })?;
         let readable = readable.expect("drawing ran");
         let tiles = Rc::new(VecModel::from(vec![Image::default(); tile_count(size)]));
-        Ok(Self { size, unit, target, readable, image, reduced: None, tiles, painted: None })
+        Ok(Self { renderer: renderer.id(), size, unit, target, readable, image, reduced: None, tiles, painted: None })
     }
 
     /// The tiles, row by row.
@@ -172,6 +174,10 @@ impl Canvas {
 
     /// Brings the tiles up to date.
     pub fn paint(&mut self, renderer: &Renderer, doc: &Document, view: &View, extras: Extras) -> Result<()> {
+        if self.renderer != renderer.id() {
+            let tiles = self.tiles.clone();
+            *self = Self { tiles, ..Self::new(renderer, doc, self.size, self.unit)? };
+        }
         let all = PxRect::new(0, 0, self.size.0, self.size.1);
         let changed = self.painted.as_ref().map_or(Some(all), |p| self.changed(p, doc, view, &extras));
         if let Some(area) = changed.and_then(|c| c.intersect(&all)) {
@@ -607,6 +613,21 @@ mod tests {
     #[test]
     fn partial_repaints_when_the_image_is_enlarged() {
         check(Some(3.0), (700, 500));
+    }
+
+    #[test]
+    fn a_new_graphics_device_paints_the_same() {
+        let doc = image(700, 500);
+        let view = View::new(doc.crop, (SIZE.0 as f32, SIZE.1 as f32), 1.0);
+        let (first, second) = (Renderer::new().unwrap(), Renderer::new().unwrap());
+        let mut canvas = Canvas::new(&first, &doc, SIZE, 1.0).unwrap();
+        canvas.paint(&first, &doc, &view, Extras::default()).unwrap();
+        let before = picture(&canvas);
+        let tiles = canvas.tiles();
+        tiles.set_row_data(0, Image::default());
+        canvas.paint(&second, &doc, &view, Extras::default()).unwrap();
+        assert!(Rc::ptr_eq(&tiles, &canvas.tiles()), "the window shows these tiles");
+        assert!(picture(&canvas) == before);
     }
 
     #[test]

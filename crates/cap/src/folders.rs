@@ -82,9 +82,10 @@ pub fn reveal(file: &Path) -> Result<()> {
     }
 }
 
-/// The name of the folder that a file is in, for messages.
+/// The name of the folder that a file is in, for messages. A drive has no name, so there it is the path.
 pub fn folder_name(file: &Path) -> String {
-    file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned()
+    let folder = file.parent().unwrap_or(file);
+    folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned()
 }
 
 /// The local date and time.
@@ -92,4 +93,17 @@ pub fn now() -> Moment {
     // SAFETY: a plain query.
     let t = unsafe { GetLocalTime() };
     Moment { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_names_the_folder_or_the_drive() {
+        let name = |file: &str| folder_name(Path::new(file));
+        assert_eq!(name(r"C:\Pictures\Screenshots\a.png"), "Screenshots");
+        assert_eq!(name(r"D:\a.png"), r"D:\");
+        assert_eq!(name(r"\\server\share\a.png"), r"\\server\share\");
+    }
 }

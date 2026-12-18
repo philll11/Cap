@@ -5,11 +5,16 @@
 mod mosaic;
 mod text;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use cap_core::{
     document::{Bitmap, Document, Mark, Shape, badge_rect},
     geometry::{Point, PxRect, Rect},
     numbering::Label,
-    style::{BADGE_FONT_RATIO, BADGE_RING, BUBBLE_TAIL_RATIO, CORNER_RADIUS, Color, Rgb, TEXT_PADDING_RATIO},
+    style::{
+        ARROW_HEAD_LENGTH, ARROW_HEAD_WIDTH, BADGE_FONT_RATIO, BADGE_RING, BUBBLE_TAIL_RATIO, CORNER_RADIUS, Color,
+        Rgb, TEXT_PADDING_RATIO,
+    },
 };
 use windows::Win32::Graphics::{
     Direct2D::{
@@ -33,16 +38,23 @@ pub use text::MarkText;
 const MOST_SIDE: i32 = 16_384;
 
 pub struct Renderer {
+    /// Differs for every renderer. What one of them made is of no use to another.
+    id: u64,
     device: GpuDevice,
     round: StrokeStyle,
 }
 
 impl Renderer {
     pub fn new() -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let device = GpuDevice::new_warp()?;
         let style = StrokeStyleBuilder::new().caps(CapStyle::Round).line_join(LineJoin::Round);
         let round = device.create_stroke_style(&style)?;
-        Ok(Self { device, round })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), device, round })
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn device(&self) -> &GpuDevice {
@@ -146,7 +158,7 @@ impl Renderer {
         };
         // The head's corners are rounded by a stroke, which the head is made smaller for.
         let rounding = stroke * 0.3;
-        let (head, half) = (stroke * 4.4, stroke * 2.0);
+        let (head, half) = (stroke * ARROW_HEAD_LENGTH, stroke * ARROW_HEAD_WIDTH / 2.0);
         if length > head * 0.7 {
             s.draw_line_styled(v(from), at(head * 0.7, 0.0), fill, stroke, &self.round);
         }

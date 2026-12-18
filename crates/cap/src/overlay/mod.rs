@@ -26,17 +26,17 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_SHIFT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_CROSS, IsWindow, LoadCursorW,
-                RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetCursorPos, SetForegroundWindow, ShowWindow, WA_INACTIVE,
-                WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessagePos, IDC_CROSS,
+                IsWindow, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetCursorPos, SetForegroundWindow,
+                ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+                WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
     core::{Result, w},
 };
-use windows_canvas::SwapChain;
+use windows_canvas::{SwapChain, device_lost_error};
 
 use crate::{
     capture::Frozen,
@@ -56,12 +56,23 @@ const ENTER_ID: i32 = 0x101;
 type Done = Box<dyn FnOnce(Option<(Frozen, Choice)>)>;
 
 struct Pane {
-    window: HWND,
     monitor: Monitor,
     chain: SwapChain,
     image: ID2D1Bitmap1,
     hint: (Tag, PxRect),
     painted: Option<Scene>,
+    /// Comes last, because the swap chain has to go before its window.
+    window: Window,
+}
+
+/// A window that closes when it is dropped. Dropping it calls `procedure`, so nothing may be borrowed then.
+struct Window(HWND);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
 }
 
 struct Session {
@@ -98,7 +109,7 @@ pub fn open(
         pane.paint(first)?;
         panes.push(pane);
     }
-    let windows: Vec<HWND> = panes.iter().map(|p| p.window).collect();
+    let windows: Vec<HWND> = panes.iter().map(|p| p.window.0).collect();
     let main = windows[picker.desktop().monitor_at(picker.pointer())];
     let session =
         Session { picker, frozen, panes, opened: Instant::now(), before, borrowed_keys: false, done: Box::new(done) };
@@ -144,7 +155,7 @@ fn act(reply: Reply) {
             let stale = with_session(|s| {
                 let picker = &s.picker;
                 let changed = |(i, p): &(usize, &Pane)| p.painted.as_ref() != Some(&scene(picker, *i, &p.hint.1));
-                s.panes.iter().enumerate().filter(changed).map(|(_, p)| p.window).collect::<Vec<_>>()
+                s.panes.iter().enumerate().filter(changed).map(|(_, p)| p.window.0).collect::<Vec<_>>()
             });
             for window in stale.into_iter().flatten() {
                 // SAFETY: the window belongs to this thread. Windows sends the paint message once the queue is empty.
@@ -164,7 +175,7 @@ fn act(reply: Reply) {
 fn finish(choice: Option<Choice>) {
     let Some(session) = OPEN.with(|open| open.try_borrow_mut().ok().and_then(|mut s| s.take())) else { return };
     let Session { panes, before, borrowed_keys, frozen, done, .. } = session;
-    let windows: Vec<HWND> = panes.iter().map(|p| p.window).collect();
+    let windows: Vec<HWND> = panes.iter().map(|p| p.window.0).collect();
     // SAFETY: the windows belong to this thread, and nothing is borrowed while Windows calls `procedure`.
     unsafe {
         if borrowed_keys {
@@ -179,11 +190,8 @@ fn finish(choice: Option<Choice>) {
         for window in &windows {
             let _ = ShowWindow(*window, SW_HIDE);
         }
-        drop(panes);
-        for window in windows {
-            let _ = DestroyWindow(window);
-        }
     }
+    drop(panes);
     done(choice.map(|choice| (frozen, choice)));
 }
 
@@ -191,13 +199,13 @@ impl Pane {
     fn new(renderer: &Renderer, monitor: Monitor, pixels: &[u8], hint: &str) -> windows_canvas::Result<Self> {
         let bounds = monitor.bounds;
         let (width, height) = (bounds.width() as u32, bounds.height() as u32);
-        let window = create_window(&bounds)?;
-        // SAFETY: the window outlives the swap chain, which `finish` drops first.
-        let mut chain = unsafe { renderer.device().create_swap_chain_for_hwnd(window.0, width, height)? };
+        let window = Window(create_window(&bounds)?);
+        // SAFETY: the window outlives the swap chain, as the order of the fields says.
+        let mut chain = unsafe { renderer.device().create_swap_chain_for_hwnd(window.0.0, width, height)? };
         let image = upload_opaque(&chain.begin_draw()?, pixels, width, height)?;
         let tag = Tag::hint(hint, monitor.scale);
         let place = hint_area(tag.size, &bounds, monitor.scale);
-        Ok(Self { window, monitor, chain, image, hint: (tag, place), painted: None })
+        Ok(Self { monitor, chain, image, hint: (tag, place), painted: None, window })
     }
 
     fn paint(&mut self, scene: Scene) -> windows_canvas::Result<()> {
@@ -207,7 +215,9 @@ impl Pane {
         let session = self.chain.begin_draw()?;
         paint::paint(&session, &scene, &self.image, &self.monitor.bounds, self.monitor.scale, &self.hint)?;
         drop(session);
-        self.chain.present()?;
+        if !self.chain.present()? {
+            return Err(device_lost_error());
+        }
         self.painted = Some(scene);
         Ok(())
     }
@@ -245,7 +255,7 @@ fn create_window(bounds: &PxRect) -> Result<HWND> {
 /// The position in a mouse message, on the desktop. It can lie outside the window while a button is held.
 fn position(window: HWND, lparam: LPARAM) -> PxPoint {
     let (x, y) = ((lparam.0 & 0xFFFF) as i16, ((lparam.0 >> 16) & 0xFFFF) as i16);
-    let origin = with_session(|s| s.panes.iter().find(|p| p.window == window).map(|p| p.monitor.bounds)).flatten();
+    let origin = with_session(|s| s.panes.iter().find(|p| p.window.0 == window).map(|p| p.monitor.bounds)).flatten();
     let origin = origin.unwrap_or_default();
     PxPoint::new(origin.left + i32::from(x), origin.top + i32::from(y))
 }
@@ -267,6 +277,14 @@ fn key(virtual_key: u16, down: bool) -> Option<Key> {
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let press = |virtual_key: u16, down: bool| {
+        if virtual_key == vk::SPACE {
+            // From here on the pointer moves the area instead of its corner, or the other way round, so the
+            // movement up to this key press has to count first.
+            // SAFETY: a plain query.
+            let at = unsafe { GetMessagePos() };
+            let at = PxPoint::new(i32::from(at as i16), i32::from((at >> 16) as i16));
+            act(with_session(|s| s.picker.pointer_moved(at)).unwrap_or(Reply::Nothing));
+        }
         let reply = key(virtual_key, down).and_then(|k| with_session(|s| s.picker.key(k)));
         act(reply.unwrap_or(Reply::Nothing));
     };
@@ -292,7 +310,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_HOTKEY => press(if wparam.0 as i32 == ESCAPE_ID { vk::ESCAPE } else { vk::ENTER }, true),
         WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
             let next = HWND(lparam.0 as *mut _);
-            let left = |s: &mut Session| s.opened.elapsed() > SETTLING && s.panes.iter().all(|p| p.window != next);
+            let left = |s: &mut Session| s.opened.elapsed() > SETTLING && s.panes.iter().all(|p| p.window.0 != next);
             if with_session(left).unwrap_or(false) {
                 cancel();
             }
@@ -301,7 +319,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             // SAFETY: the window belongs to this thread.
             let _ = unsafe { ValidateRect(Some(window), None) };
             let painted = with_session(|s| {
-                let Some(index) = s.panes.iter().position(|p| p.window == window) else { return Ok(()) };
+                let Some(index) = s.panes.iter().position(|p| p.window.0 == window) else { return Ok(()) };
                 let next = scene(&s.picker, index, &s.panes[index].hint.1);
                 s.panes[index].paint(next)
             });

@@ -27,7 +27,9 @@ use crate::capture::{from_win, pointer};
 use cap_core::geometry::{PxPoint, PxRect};
 
 /// Size of normal text at 100%, in logical pixels.
-const TEXT: f32 = 14.0;
+pub const TEXT: f32 = 14.0;
+/// Height of a title bar with the borders around a window, in logical pixels.
+const FRAME: f32 = 40.0;
 
 thread_local!(static QUIET: Cell<bool> = const { Cell::new(false) });
 
@@ -116,6 +118,12 @@ pub fn place(window: &Window, area: &PxRect) {
     let scale = WorkArea::at(area.centre()).scale;
     window.set_position(PhysicalPosition::new(area.left, area.top));
     window.set_size(LogicalSize::new(area.width() as f32 / scale, area.height() as f32 / scale));
+}
+
+/// Makes a logical size fit on the monitor that the person is looking at.
+pub fn fitting((width, height): (f32, f32)) -> (f32, f32) {
+    let WorkArea { area, scale } = WorkArea::at(pointer());
+    (width.min(area.width() as f32 / scale), height.min(area.height() as f32 / scale - FRAME))
 }
 
 /// Shows a window in the middle of the monitor that the person is looking at.

@@ -12,6 +12,7 @@ use windows::{
         Foundation::{ERROR_CAN_NOT_COMPLETE, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1},
             Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
                 DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, HBITMAP, HDC, HMONITOR,
@@ -23,9 +24,9 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
                 EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-                GetLayeredWindowAttributes, GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
-                SetForegroundWindow, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_THICKFRAME,
+                GetLayeredWindowAttributes, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW, IsIconic,
+                IsWindowVisible, IsZoomed, LWA_ALPHA, SM_REMOTESESSION, SetForegroundWindow, WDA_EXCLUDEFROMCAPTURE,
+                WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
             },
         },
     },
@@ -153,7 +154,9 @@ impl Frozen {
         if let Choice::Window(window) = choice
             && has_round_corners(HWND(window.id as *mut c_void))
         {
-            round_corners(&mut pixels, area.width() as usize, CORNER_RADIUS * scale);
+            // The choice ends at the edge of the screen, where a window that sticks out has no corner.
+            let whole = self.windows.iter().chain(&self.focused).find(|w| w.id == window.id).map_or(area, |w| w.bounds);
+            round_corners(&mut pixels, &area, &whole, CORNER_RADIUS * scale);
         }
         Picture { image: Arc::new(image(&area, pixels)), scale, area }
     }
@@ -195,9 +198,11 @@ fn compose<'a>(area: &PxRect, sources: impl Iterator<Item = (PxRect, &'a [u8])>)
     pixels
 }
 
-/// Makes what is outside the rounded corners of a window transparent.
-fn round_corners(pixels: &mut [u8], width: usize, radius: f32) {
-    let height = pixels.len() / 4 / width;
+/// Makes what is outside the rounded corners of a window transparent. `area` is the part of it in `pixels`.
+fn round_corners(pixels: &mut [u8], area: &PxRect, window: &PxRect, radius: f32) {
+    let (width, height) = (area.width() as usize, area.height() as usize);
+    let (left, right) = (area.left == window.left, area.right == window.right);
+    let (top, bottom) = (area.top == window.top, area.bottom == window.bottom);
     let reach = (radius.ceil() as usize).min(width / 2).min(height / 2);
     for y in 0..reach {
         for x in 0..reach {
@@ -206,7 +211,14 @@ fn round_corners(pixels: &mut [u8], width: usize, radius: f32) {
                 continue;
             }
             let cover = (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
-            for (x, y) in [(x, y), (width - 1 - x, y), (x, height - 1 - y), (width - 1 - x, height - 1 - y)] {
+            let (far_x, far_y) = (width - 1 - x, height - 1 - y);
+            let corners = [
+                (left && top, x, y),
+                (right && top, far_x, y),
+                (left && bottom, x, far_y),
+                (right && bottom, far_x, far_y),
+            ];
+            for (_, x, y) in corners.into_iter().filter(|(is_corner, ..)| *is_corner) {
                 let at = (y * width + x) * 4;
                 for value in &mut pixels[at..at + 4] {
                     *value = (f32::from(*value) * cover).round() as u8;
@@ -305,6 +317,11 @@ fn visible_area(window: HWND) -> Option<WindowArea> {
         if cloaked != 0 || style & WS_EX_TRANSPARENT.0 != 0 {
             return None;
         }
+        // The picture of the screen shows what is behind such a window, so nobody can aim at it.
+        let mut affinity = 0;
+        if GetWindowDisplayAffinity(window, &mut affinity).is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0 {
+            return None;
+        }
         if style & WS_EX_LAYERED.0 != 0 {
             let (mut alpha, mut flags) = (255, Default::default());
             let known = GetLayeredWindowAttributes(window, None, Some(&mut alpha), Some(&mut flags)).is_ok();
@@ -336,7 +353,19 @@ fn has_round_corners(window: HWND) -> bool {
                 std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWindowArranged>(f)(window).as_bool()
             });
         let framed = GetWindowLongW(window, GWL_STYLE) as u32 & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
-        framed && !arranged && !IsZoomed(window).as_bool() && is_windows_11()
+        framed && !arranged && !IsZoomed(window).as_bool() && is_windows_11() && draws_round_corners()
+    }
+}
+
+/// Windows leaves every corner square in a remote session and without a graphics card, as in a virtual machine.
+fn draws_round_corners() -> bool {
+    // SAFETY: plain queries. The first adapter is the one that draws the main screen.
+    unsafe {
+        GetSystemMetrics(SM_REMOTESESSION) == 0
+            && CreateDXGIFactory1::<IDXGIFactory1>()
+                .and_then(|factory| factory.EnumAdapters1(0))
+                .and_then(|adapter| adapter.GetDesc1())
+                .is_ok_and(|adapter| adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
     }
 }
 
@@ -381,7 +410,8 @@ mod tests {
     #[test]
     fn rounding_only_touches_the_corners() {
         let mut pixels = vec![255; 40 * 30 * 4];
-        round_corners(&mut pixels, 40, 8.0);
+        let area = PxRect::new(5, 5, 45, 35);
+        round_corners(&mut pixels, &area, &area, 8.0);
         let alpha = |x: usize, y: usize| pixels[(y * 40 + x) * 4 + 3];
         for (x, y) in [(0, 0), (39, 0), (0, 29), (39, 29)] {
             assert_eq!(alpha(x, y), 0);
@@ -392,9 +422,18 @@ mod tests {
     }
 
     #[test]
+    fn the_edge_of_the_screen_cuts_a_window_off_straight() {
+        let mut pixels = vec![255; 40 * 30 * 4];
+        round_corners(&mut pixels, &PxRect::new(0, 0, 40, 30), &PxRect::new(0, 0, 60, 30), 8.0);
+        let alpha = |x: usize, y: usize| pixels[(y * 40 + x) * 4 + 3];
+        assert_eq!([(0, 0), (39, 0), (0, 29), (39, 29)].map(|(x, y)| alpha(x, y)), [0, 255, 0, 255]);
+    }
+
+    #[test]
     fn rounding_survives_windows_smaller_than_the_corners() {
         let mut pixels = vec![255; 3 * 2 * 4];
-        round_corners(&mut pixels, 3, 20.0);
+        let area = PxRect::new(0, 0, 3, 2);
+        round_corners(&mut pixels, &area, &area, 20.0);
         assert_eq!(pixels.len(), 24);
     }
 }

@@ -7,8 +7,8 @@ use slint::winit_030::winit::{
     platform::scancode::PhysicalKeyExtScancode,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_DECIMAL, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
 /// The key of an event together with the modifiers that are held.
@@ -18,7 +18,7 @@ pub fn pressed(event: &KeyEvent) -> Option<Shortcut> {
     let scan_code = event.physical_key.to_scancode()?;
     // SAFETY: a plain query.
     let key = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK_EX) } as u16;
-    let key = numpad_digit(event).unwrap_or(key);
+    let key = known_key(event).unwrap_or(key);
     // SAFETY: a plain query. The top bit tells whether the key is down.
     let is_held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
     let shortcut = Shortcut { ctrl: is_held(VK_CONTROL), alt: is_held(VK_MENU), shift: is_held(VK_SHIFT), key };
@@ -30,9 +30,13 @@ pub fn windows_key_is_held() -> bool {
     [VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetKeyState(i32::from(key.0)) } < 0)
 }
 
-/// A key on the numeric keypad while Num Lock is on. Its scan code stands for an arrow key or the like.
-fn numpad_digit(event: &KeyEvent) -> Option<u16> {
-    let PhysicalKey::Code(
+/// Keys whose scan code stands for another key: Pause, and the numeric keypad while Num Lock is on.
+fn known_key(event: &KeyEvent) -> Option<u16> {
+    let PhysicalKey::Code(code) = event.physical_key else { return None };
+    let types = matches!(event.logical_key, Key::Character(_));
+    match code {
+        KeyCode::Pause => Some(vk::PAUSE),
+        KeyCode::NumpadDecimal => types.then_some(VK_DECIMAL.0),
         KeyCode::Numpad0
         | KeyCode::Numpad1
         | KeyCode::Numpad2
@@ -42,12 +46,9 @@ fn numpad_digit(event: &KeyEvent) -> Option<u16> {
         | KeyCode::Numpad6
         | KeyCode::Numpad7
         | KeyCode::Numpad8
-        | KeyCode::Numpad9,
-    ) = event.physical_key
-    else {
-        return None;
-    };
-    digit(event).map(|digit| vk::NUMPAD_0 + digit as u16)
+        | KeyCode::Numpad9 => digit(event).map(|digit| vk::NUMPAD_0 + digit as u16),
+        _ => None,
+    }
 }
 
 /// The digit that a key types, on any part of the keyboard.

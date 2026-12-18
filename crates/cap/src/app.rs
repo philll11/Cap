@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cap_core::{
@@ -17,8 +17,9 @@ use cap_core::{
 use slint::Timer;
 use windows::{
     Win32::System::Recovery::{RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart},
-    core::w,
+    core::{Error, Result, w},
 };
+use windows_canvas::is_device_lost;
 
 use crate::{
     KeyOwner, Tray, autostart,
@@ -28,14 +29,14 @@ use crate::{
     folders::{self, Folders},
     host::{Event, Host},
     hotkeys::{Hotkeys, Trouble},
-    keys,
+    instance, keys,
     launch::{Command, Launch},
     notice::{Notice, Notices, Offer, thumbnail},
     overlay, png,
     preferences::{Preferences, Tab, explain},
     print_screen,
     render::Renderer,
-    saving::SavedFile,
+    saving::{SavedFile, reason},
     tray,
     welcome::{About, Welcome},
     windowing,
@@ -46,6 +47,8 @@ use crate::{
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
 /// The menu and the list of hidden icons fade out, and must not be in the picture.
 const TRAY_FADE: Duration = Duration::from_millis(250);
+/// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
+const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long the person gets to press Print Screen before the advice to sign out.
 const KEY_TEST: Duration = Duration::from_secs(10);
 
@@ -63,14 +66,21 @@ pub struct App {
     /// Off when the file exists but cannot be read, because saving could destroy good settings.
     keeps_settings: bool,
     folders: Folders,
-    renderer: Renderer,
+    renderer: RefCell<Rc<Renderer>>,
     hotkeys: RefCell<Hotkeys>,
     tray: Tray,
     notices: Notices,
     host: Host,
+    /// Fills the clipboard and writes the settings.
     worker: Worker,
+    /// Writes screenshots. A slow folder must not hold up the next copy.
+    files: Worker,
+    /// The name under which other copies of the program find this one.
+    instance: String,
     editors: RefCell<Vec<Rc<EditorWindow>>>,
     last_editor: Cell<u64>,
+    /// The last editor that opened.
+    last_opened: Cell<u64>,
     /// What to tell in an editor that is about to open.
     early: RefCell<Option<(u64, Message)>>,
     preferences: RefCell<Option<Rc<Preferences>>>,
@@ -99,7 +109,7 @@ pub fn later(f: impl FnOnce() + 'static) {
 }
 
 /// Runs the program until the person quits it.
-pub fn run(launch: &Launch, instance: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
     windowing::start()?;
     let folders = Folders::new(launch.data_dir.as_deref())?;
     crate::report::start(&folders.logs);
@@ -110,9 +120,24 @@ pub fn run(launch: &Launch, instance: &str) -> Result<(), Box<dyn std::error::Er
         start_again_after_an_upgrade();
     }
     let result = slint::run_event_loop_until_quit();
+    // These windows use what the program is about to let go of.
+    overlay::cancel();
     app.notices.hide();
+    app.finish_work(None);
     APP.set(None);
     Ok(result?)
+}
+
+/// Puts back what the program changed in Windows. The uninstaller asks for it.
+pub fn undo_windows_changes(launch: &Launch) {
+    let Ok(folders) = Folders::new(launch.data_dir.as_deref()) else { return };
+    if let Loaded::Fine(mut settings) = Settings::load(&folders.settings)
+        && settings.took_print_screen
+        && print_screen::set_windows_has_it(true).is_ok()
+    {
+        settings.took_print_screen = false;
+        let _ = settings.save(&folders.settings);
+    }
 }
 
 /// Asks Windows to start the program again when an installer stopped it to replace it.
@@ -125,7 +150,7 @@ fn start_again_after_an_upgrade() {
 }
 
 impl App {
-    fn new(folders: Folders, instance: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(folders: Folders, instance: &str) -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let (settings, keeps_settings, problem) = match Settings::load(&folders.settings) {
             Loaded::Fine(settings) => (settings, true, None),
             Loaded::Damaged { settings, kept_as } => {
@@ -144,14 +169,17 @@ impl App {
             settings: RefCell::new(settings),
             keeps_settings,
             folders,
-            renderer: Renderer::new()?,
+            renderer: RefCell::new(Rc::new(Renderer::new()?)),
             hotkeys: RefCell::new(Hotkeys::new(host.window())),
             tray: Tray::new()?,
             notices: Notices::default(),
             host,
-            worker: Worker::new()?,
+            worker: Worker::new("clipboard")?,
+            files: Worker::new("files")?,
+            instance: instance.to_owned(),
             editors: RefCell::default(),
             last_editor: Cell::new(0),
+            last_opened: Cell::new(0),
             early: RefCell::default(),
             preferences: RefCell::default(),
             welcome: RefCell::default(),
@@ -218,8 +246,11 @@ impl App {
         });
     }
 
-    /// Registers the shortcuts from the settings with Windows.
+    /// Registers the shortcuts from the settings with Windows. While a new one is being recorded, that has to wait.
     pub fn apply_shortcuts(&self) {
+        if self.hotkeys.borrow().is_recording() {
+            return;
+        }
         let shortcuts = self.settings.borrow().shortcuts.clone();
         self.hotkeys.borrow_mut().apply(&shortcuts);
         tray::update(&self.tray, &shortcuts, &self.hotkeys.borrow());
@@ -229,13 +260,18 @@ impl App {
         self.refresh_windows();
     }
 
-    /// Lets the person press any keys in Preferences, until the next `apply_shortcuts`.
+    /// Lets the person press any keys in Preferences, until `stop_recording`.
     pub fn record_shortcut(&self) {
         self.hotkeys.borrow_mut().record();
     }
 
+    pub fn stop_recording(&self) {
+        self.hotkeys.borrow_mut().stop_recording();
+        self.apply_shortcuts();
+    }
+
     /// Finds out whether a shortcut is free. Call `apply_shortcuts` afterwards.
-    pub fn try_shortcut(&self, shortcut: &Shortcut) -> Result<(), Trouble> {
+    pub fn try_shortcut(&self, shortcut: &Shortcut) -> std::result::Result<(), Trouble> {
         self.hotkeys.borrow_mut().try_shortcut(shortcut)
     }
 
@@ -263,6 +299,7 @@ impl App {
             Event::Locked => overlay::cancel(),
             Event::Unlocked => self.retry_shortcuts(),
             Event::SessionEnds => {
+                self.finish_work(Some(LAST_SAVES));
                 let _ = slint::quit_event_loop();
             }
         }
@@ -329,17 +366,20 @@ impl App {
 
     fn choose(self: &Rc<Self>, frozen: Frozen) {
         let shortcut = self.settings.borrow().shortcuts.get(Action::Capture);
+        let shortcut = shortcut.filter(|_| self.trouble(Action::Capture).is_none());
         let hint = match shortcut.map(|s| keys::label(&s)) {
             Some(keys) => format!("Drag an area, click a window, or press {keys} again for the full screen."),
             None => "Drag an area or click a window.".to_owned(),
         };
-        let opened = overlay::open(&self.renderer, frozen, &hint, |chosen| {
+        let renderer = self.renderer.borrow().clone();
+        let opened = overlay::open(&renderer, frozen, &hint, |chosen| {
             if let (Some(app), Some((frozen, choice))) = (app(), chosen) {
                 app.deliver(frozen.cut(&choice));
             }
         });
         if let Err(error) = opened {
             tracing::error!(%error, "cannot show the overlay");
+            self.recover(&error);
             self.complain("The screen could not be frozen. Try again.");
         }
     }
@@ -353,34 +393,43 @@ impl App {
             return;
         }
         let folder = after.save.then(|| self.screenshots_folder());
-        let owner = self.clipboard_owner();
-        let job = capture.clone();
-        self.in_background(
-            move || {
-                let Picture { image, scale, .. } = &*job.picture;
-                let png = png::encode(image, *scale);
-                let copied = after.copy.then(|| clipboard::copy(owner, image, &png, *scale).map_err(|e| e.to_string()));
-                let saved = folder.map(|folder| job.file.save(&folder, &png).map_err(|e| e.to_string()));
-                Outcome { copied, saved }
-            },
-            move |app, outcome| app.report(capture, outcome.message(), editor),
-        );
+        let (owner, files) = (self.clipboard_owner(), self.files.queue());
+        self.worker.run(move || {
+            let Picture { image, scale, .. } = &*capture.picture;
+            let png = png::encode(image, *scale);
+            let copied = after.copy.then(|| clipboard::copy(owner, image, &png, *scale).map_err(|e| e.to_string()));
+            let file = capture.file.clone();
+            let report =
+                move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }.message(), editor));
+            match folder {
+                Some(folder) => {
+                    files.run(move || report(Some(file.save(&folder, &png).map_err(|e| reason(&e)))));
+                }
+                None => report(None),
+            }
+        });
     }
 
     /// Tells how copying and saving a new capture went, in its editor if it has one.
     fn report(self: &Rc<Self>, capture: Capture, message: Message, editor: Option<u64>) {
+        if message.is_error {
+            tracing::warn!("a new capture could not be copied or saved");
+        }
         if let Some(id) = editor {
-            match self.editor(id) {
-                Some(editor) => editor.tell(message),
-                None if id == self.last_editor.get() => {
-                    self.early.replace(Some((id, message)));
-                }
-                None => {}
+            if let Some(editor) = self.editor(id) {
+                return editor.tell(message);
             }
-            return;
+            if id > self.last_opened.get() {
+                self.early.replace(Some((id, message)));
+                return;
+            }
+            // The editor has closed already, and then only an error still matters.
+            if !message.is_error {
+                return;
+            }
         }
         let Message { text, is_error, .. } = message;
-        let picture = (!is_error).then(|| thumbnail(&self.renderer, &capture.picture.image)).flatten();
+        let picture = (!is_error).then(|| self.draw(|r| thumbnail(r, &capture.picture.image)).ok()).flatten();
         let edit = move || {
             with(|app| {
                 app.open_editor(capture);
@@ -394,7 +443,8 @@ impl App {
         });
     }
 
-    fn complain(&self, text: &str) {
+    /// Tells about a problem for which no window is open.
+    pub fn complain(&self, text: &str) {
         let text = text.to_owned();
         later(move || with(|app| app.notices.show(Notice { text, is_error: true, ..Notice::default() })));
     }
@@ -473,6 +523,10 @@ impl App {
     }
 
     pub fn forget_welcome(&self) {
+        // Without a window that asks for it, the next press is not a test.
+        if self.preferences.borrow().is_none() {
+            self.key_test.set(None);
+        }
         if let Some(welcome) = self.welcome.take() {
             welcome.close();
             later(move || drop(welcome));
@@ -555,6 +609,7 @@ impl App {
         self.host.take_focus();
         later(move || {
             with(|app| {
+                app.last_opened.set(id);
                 let others = app.editors.borrow().len();
                 match EditorWindow::open(id, capture, others) {
                     Ok(editor) => {
@@ -590,7 +645,11 @@ impl App {
         let editors = self.editors.borrow().clone();
         if editors.is_empty() {
             let _ = slint::quit_event_loop();
-        } else if let Some(editor) = editors.iter().find(|e| e.can_close()).or(editors.first()) {
+            return;
+        }
+        // An editor that is leaving closes by itself, and then leads back here.
+        let mut staying = editors.iter().filter(|e| !e.is_leaving());
+        if let Some(editor) = staying.clone().find(|e| e.can_close()).or(staying.next()) {
             editor.request_close();
         }
     }
@@ -602,29 +661,62 @@ impl App {
 
     /// Takes back Quit, because the person wants to keep an editor.
     pub fn keep_running(&self) {
-        self.is_quitting.set(false);
+        if self.is_quitting.take() {
+            instance::stay(&self.instance);
+        }
     }
 
     // Services for the windows
 
-    pub fn renderer(&self) -> &Renderer {
-        &self.renderer
+    /// Draws something, and once more when Windows took the graphics device away.
+    pub fn draw<T>(&self, mut draw: impl FnMut(&Renderer) -> Result<T>) -> Result<T> {
+        let renderer = self.renderer.borrow().clone();
+        let drawn = draw(&renderer);
+        if !drawn.as_ref().is_err_and(|error| self.recover(error)) {
+            return drawn;
+        }
+        let renderer = self.renderer.borrow().clone();
+        draw(&renderer)
+    }
+
+    /// Gets a new graphics device when `error` says that the old one is gone. Returns whether there is a new one.
+    fn recover(&self, error: &Error) -> bool {
+        if !is_device_lost(error.code()) {
+            return false;
+        }
+        tracing::warn!("the graphics device was lost");
+        Renderer::new().map(|new| self.renderer.replace(Rc::new(new))).is_ok()
     }
 
     pub fn clipboard_owner(&self) -> clipboard::Owner {
         clipboard::Owner::new(self.host.window())
     }
 
-    /// Does slow work on the worker thread, and then passes the result to `done` on this thread.
-    pub fn in_background<T: Send + 'static>(
+    /// Fills the clipboard on another thread, and then passes the result to `done` on this one.
+    pub fn copy_in_background<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&Rc<Self>, T) + Send + 'static,
     ) {
-        self.worker.run(move || {
-            let result = work();
-            let _ = slint::invoke_from_event_loop(move || with(|app| done(app, result)));
-        });
+        run_on(&self.worker, work, done);
+    }
+
+    /// Writes a file on another thread, and then passes the result to `done` on this one.
+    pub fn save_in_background<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&Rc<Self>, T) + Send + 'static,
+    ) {
+        run_on(&self.files, work, done);
+    }
+
+    /// Waits for everything that is still being copied or saved. Copies hand their files on, so they go first.
+    fn finish_work(&self, limit: Option<Duration>) {
+        let end = limit.map(|limit| Instant::now() + limit);
+        let is_done = self.worker.finish(end) && self.files.finish(end);
+        if !is_done {
+            tracing::warn!("stopped before everything was saved");
+        }
     }
 
     // Folders
@@ -651,8 +743,8 @@ impl App {
 
 /// How copying and saving went. `None` means that the settings did not ask for it.
 struct Outcome {
-    copied: Option<Result<(), String>>,
-    saved: Option<Result<PathBuf, String>>,
+    copied: Option<std::result::Result<(), String>>,
+    saved: Option<std::result::Result<PathBuf, String>>,
 }
 
 impl Outcome {
@@ -672,6 +764,22 @@ impl Outcome {
             (_, None) => Message::plain("Copied to the clipboard"),
         }
     }
+}
+
+fn run_on<T: Send + 'static>(
+    worker: &Worker,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&Rc<App>, T) + Send + 'static,
+) {
+    worker.run(move || {
+        let result = work();
+        answer(move |app| done(app, result));
+    });
+}
+
+/// Runs `f` on the interface thread. Other threads use it to pass on a result.
+fn answer(f: impl FnOnce(&Rc<App>) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(f));
 }
 
 fn with(f: impl FnOnce(&Rc<App>)) {

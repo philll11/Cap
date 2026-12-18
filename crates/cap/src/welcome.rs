@@ -50,7 +50,7 @@ impl Welcome {
         });
         let welcome = Rc::new(Self(ui));
         welcome.refresh();
-        windowing::show_centred(welcome.0.window(), WELCOME)?;
+        windowing::show_centred(welcome.0.window(), grown(WELCOME))?;
         Ok(welcome)
     }
 
@@ -91,7 +91,7 @@ impl About {
             app().into_iter().for_each(|app| app.forget_about());
             CloseRequestResponse::HideWindow
         });
-        windowing::show_centred(ui.window(), ABOUT)?;
+        windowing::show_centred(ui.window(), grown(ABOUT))?;
         Ok(Rc::new(Self(ui)))
     }
 
@@ -102,6 +102,12 @@ impl About {
     pub fn close(&self) {
         let _ = self.0.hide();
     }
+}
+
+/// The size of a window whose width follows the text size.
+fn grown((width, height): (f32, f32)) -> (f32, f32) {
+    let more = windowing::text_size() - windowing::TEXT;
+    (width + 30.0 * more, height + 10.0 * more)
 }
 
 /// The licences of everything inside the program: the file next to it, or the project page without one.

@@ -121,7 +121,7 @@ export component TextButton {
     in property <color> color: Palette.foreground;
     callback clicked();
 
-    height: 28px;
+    height: 7px + 1.5rem;
     horizontal-stretch: 0;
     accessible-role: AccessibleRole.button;
     accessible-label: root.name;
@@ -174,13 +174,15 @@ export component TextButton {
 export component NumberField {
     in property <string> name;
     in property <string> value;
-    in property <length> text-space: 36px;
+    in property <length> text-space: 1px + 2.5rem;
     out property <bool> has-focus: edit.has-focus;
     callback typed(text: string);
     callback done();
+    // The keyboard went elsewhere.
+    callback left();
 
     width: root.text-space + 16px;
-    height: 28px;
+    height: 7px + 1.5rem;
     forward-focus: edit;
 
     accessible-role: AccessibleRole.text-input;
@@ -238,6 +240,7 @@ export component NumberField {
             edit.select-all();
         } else {
             edit.text = root.value;
+            root.left();
         }
     }
 }
@@ -248,7 +251,7 @@ export component TabBar {
     in property <int> current;
     callback chosen(index: int);
 
-    height: 40px;
+    height: 19px + 1.5rem;
     vertical-stretch: 0;
     accessible-role: AccessibleRole.tab-list;
 

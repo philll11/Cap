@@ -32,6 +32,8 @@ pub struct Launch {
     pub command: Option<Command>,
     /// Windows started the program at sign-in, so nobody is waiting for a window.
     pub autostart: bool,
+    /// The uninstaller asks the program to stop and to undo what it changed in Windows.
+    pub uninstall: bool,
     /// Keeps settings and logs here, and runs next to a copy that uses another folder.
     pub data_dir: Option<PathBuf>,
 }
@@ -47,6 +49,8 @@ impl Launch {
                 launch.command = Some(*command);
             } else if argument == "--autostart" {
                 launch.autostart = true;
+            } else if argument == "--prepare-uninstall" {
+                launch.uninstall = true;
             } else if argument == "--data-dir" {
                 launch.data_dir = Some(arguments.next().ok_or(argument)?.into());
             } else {
@@ -71,6 +75,7 @@ mod tests {
         assert_eq!(launch.command, Some(Command::CaptureWindow));
         assert_eq!(launch.data_dir, Some("C:\\x".into()));
         assert!(parse("--autostart").unwrap().autostart);
+        assert!(parse("--prepare-uninstall").unwrap().uninstall);
         assert_eq!(parse("").unwrap(), Launch::default());
     }
 

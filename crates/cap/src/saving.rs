@@ -1,13 +1,16 @@
 //! Writes screenshots to disk. One capture has one file, however often it is saved.
 
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use cap_core::filename;
+use windows::{
+    Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW},
+    core::HSTRING,
+};
 
 use crate::folders;
 
@@ -48,39 +51,53 @@ fn create(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     loop {
         let path = filename::free_path(folder, name, |p| p.exists());
-        // Another program can take the name after the check.
-        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            opened => opened?,
-        };
-        if let Err(e) = file.write_all(bytes) {
-            drop(file);
-            // Half an image is worth nothing.
-            let _ = fs::remove_file(&path);
-            return Err(e);
+        match write(&path, bytes, MOVE_FILE_FLAGS(0)) {
+            // Another program can take the name after the check.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            written => return written.map(|()| path),
         }
-        return Ok(path);
     }
 }
 
-/// Leaves the old file whole when writing fails, for example because the disk is full.
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+    write(path, bytes, MOVEFILE_REPLACE_EXISTING)
+}
+
+/// Gives the file its name once it is complete. An interrupted save leaves no half image behind, and an old file
+/// stays whole when the disk is full.
+fn write(path: &Path, bytes: &[u8], flags: MOVE_FILE_FLAGS) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".new");
     let temporary = path.with_file_name(name);
-    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    let written = fs::write(&temporary, bytes).and_then(|()| {
+        // SAFETY: both texts outlive the call.
+        unsafe { MoveFileExW(&HSTRING::from(temporary.as_path()), &HSTRING::from(path), flags) }
+            .map_err(|_| io::Error::last_os_error())
+    });
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
 }
 
+/// What went wrong, in words for the person. The number of the error only helps a programmer.
+pub fn reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    text.split(" (os error ").next().unwrap_or_default().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_has_no_error_number() {
+        let text = reason(&io::Error::from_raw_os_error(3));
+        assert!(!text.is_empty() && !text.contains("os error"), "{text}");
+    }
 
     struct Folder(PathBuf);
 

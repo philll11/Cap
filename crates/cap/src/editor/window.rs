@@ -33,9 +33,10 @@ use super::{
 };
 use crate::{
     CloseAnswer, EditorButton, EditorCursor, EditorWindow as Ui, PointerStep, Swatch,
-    app::{Capture, app, later},
+    app::{App, Capture, app, later},
     clipboard, dialogs, folders, keys, png,
     render::MarkText,
+    saving::{SavedFile, reason},
     windowing,
 };
 
@@ -79,9 +80,14 @@ pub struct EditorWindow {
     /// Where the pointer was when it last moved the image, while it does.
     panning: Cell<Option<Point>>,
     space_is_down: Cell<bool>,
-    /// The last copy or save failed, so the marks are only here.
-    has_failed: Cell<bool>,
-    /// The window is hidden, and closes once the image is on the clipboard.
+    /// The styles that this window last passed on to the settings.
+    remembered: RefCell<Styles>,
+    /// How many copies and saves have started, and how many of them have not ended.
+    started_jobs: Cell<u32>,
+    running_jobs: Cell<u32>,
+    /// The number of jobs that had started when one failed. Until a later one succeeds, the marks are only here.
+    failed: Cell<Option<u32>>,
+    /// The window is hidden, and closes once every copy and save has ended well.
     is_leaving: Cell<bool>,
     saved_to: RefCell<Option<PathBuf>>,
 }
@@ -99,7 +105,7 @@ impl EditorWindow {
 
         let size = (area.width(), area.height());
         let view = View::new(doc.crop, (size.0 as f32, size.1 as f32), 1.0);
-        let canvas = Canvas::new(app.renderer(), &doc, size, 1.0)?;
+        let canvas = app.draw(|r| Canvas::new(r, &doc, size, 1.0))?;
         let window = Rc::new_cyclic(|me: &Weak<Self>| Self {
             id,
             ui,
@@ -113,7 +119,10 @@ impl EditorWindow {
             started: Instant::now(),
             panning: Cell::new(None),
             space_is_down: Cell::new(false),
-            has_failed: Cell::new(false),
+            remembered: RefCell::new(settings.styles.clone()),
+            started_jobs: Cell::new(0),
+            running_jobs: Cell::new(0),
+            failed: Cell::new(None),
             is_leaving: Cell::new(false),
             saved_to: RefCell::new(None),
         });
@@ -166,8 +175,9 @@ impl EditorWindow {
         on!(on_choose_color, |w, index| w.change(|e, now| e.set_color(Color::ALL[index as usize], now)));
         on!(on_choose_size, |w, index| w.change(|e, now| e.set_size(Size::ALL[index as usize], now)));
         on!(on_number_typed, |w, text| w.number_typed(&text));
-        on!(on_width_typed, |w, text| w.length_typed(&text, Editor::resize_to_width));
-        on!(on_height_typed, |w, text| w.length_typed(&text, Editor::resize_to_height));
+        on!(on_width_typed, |w, text| w.length_typed(&text, Editor::type_width));
+        on!(on_height_typed, |w, text| w.length_typed(&text, Editor::type_height));
+        on!(on_number_finished, |w| w.editor.borrow_mut().finish_number());
         on!(on_choose_percentage, |w, percentage| w.resize_to_percentage(percentage as u32));
         on!(on_choose_screen_size, |w| w.resize_to_screen_size());
         on!(on_pressed, |w, button| w.button(button));
@@ -177,7 +187,7 @@ impl EditorWindow {
         on!(on_scrolled, |w, x, y, dx, dy, control, shift| w.scrolled(x, y, (dx, dy), control, shift));
         on!(on_canvas_changed, |w| w.canvas_changed());
         on!(on_text_changed, |w| w.text_changed());
-        on!(on_text_finished, |w| w.escape());
+        on!(on_text_finished, |w| w.change(|e, now| _ = e.finish_text(now)));
         on!(on_answered, |w, answer| w.answered(answer));
 
         let me = self.me.clone();
@@ -192,6 +202,13 @@ impl EditorWindow {
             (Some(window), WindowEvent::KeyboardInput { event, is_synthetic: false, .. }) => window.key(event),
             (Some(window), WindowEvent::Focused(false)) => {
                 window.space_is_down.set(false);
+                EventResult::Propagate
+            }
+            (Some(window), WindowEvent::ScaleFactorChanged { .. }) => {
+                // The size in logical pixels stays the same, so Slint reports no change. It takes over the new
+                // scale after this event.
+                let me = window.me.clone();
+                later(move || me.upgrade().into_iter().for_each(|window| window.canvas_changed()));
                 EventResult::Propagate
             }
             _ => EventResult::Propagate,
@@ -220,6 +237,7 @@ impl EditorWindow {
     fn change(&self, change: impl FnOnce(&mut Editor, Duration)) {
         change(&mut self.editor.borrow_mut(), self.now());
         self.refresh();
+        self.follow_typing();
     }
 
     fn canvas_changed(&self) {
@@ -227,7 +245,7 @@ impl EditorWindow {
         let scale = self.scale();
         let pixels = |length: f32| (length * scale).round() as i32;
         let size = (pixels(self.ui.get_canvas_width()).max(1), pixels(self.ui.get_canvas_height()).max(1));
-        let resized = self.canvas.borrow_mut().resize(app.renderer(), size, scale);
+        let resized = app.draw(|r| self.canvas.borrow_mut().resize(r, size, scale));
         if let Err(error) = resized {
             tracing::error!(%error, "cannot resize the canvas");
             return;
@@ -252,7 +270,7 @@ impl EditorWindow {
         view.set_area(doc.crop);
         self.view.set(view);
         let extras = Extras::of(&editor, self.caret.get(), self.ui.get_is_dark());
-        if let Err(error) = self.canvas.borrow_mut().paint(app.renderer(), doc, &view, extras) {
+        if let Err(error) = app.draw(|r| self.canvas.borrow_mut().paint(r, doc, &view, extras.clone())) {
             tracing::error!(%error, "cannot paint the canvas");
         }
         self.show_controls(&editor, &view);
@@ -301,11 +319,12 @@ impl EditorWindow {
         ui.set_announcement(editor.describe_selection().unwrap_or_default().as_ref().into());
     }
 
-    /// Colours and sizes carry over to the next screenshot.
+    /// Colours and sizes carry over to the next screenshot, from the window where they were chosen last.
     fn remember_styles(&self, styles: Styles) {
         if let Some(app) = app()
-            && app.settings().styles != styles
+            && *self.remembered.borrow() != styles
         {
+            self.remembered.replace(styles.clone());
             app.change_settings(|s| s.styles = styles);
         }
     }
@@ -428,21 +447,31 @@ impl EditorWindow {
     fn key(&self, event: &KeyEvent) -> EventResult {
         let is_down = event.state == ElementState::Pressed;
         let Some(shortcut) = keys::pressed(event) else { return EventResult::Propagate };
+        if !is_down {
+            if shortcut.key == vk::SPACE && self.space_is_down.take() {
+                self.ui.set_cursor(EditorCursor::Default);
+                return EventResult::PreventDefault;
+            }
+            return EventResult::Propagate;
+        }
+        let is_escape = shortcut == Shortcut::plain(vk::ESCAPE);
+        if is_escape && event.repeat {
+            // Every press steps back one level, so holding the key must not run on and close the window.
+            return EventResult::PreventDefault;
+        }
         if self.ui.get_asks_to_close() {
-            if is_down && shortcut == Shortcut::plain(vk::ESCAPE) {
+            if is_escape {
                 self.answered(CloseAnswer::Cancel);
                 return EventResult::PreventDefault;
             }
             return EventResult::Propagate;
         }
-        let is_typing = self.editor.borrow().typing().is_some() || self.ui.get_field_has_keys();
-        if !is_typing && shortcut.key == vk::SPACE && self.ui.get_canvas_has_keys() {
-            self.space_is_down.set(is_down);
-            self.ui.set_cursor(if is_down { EditorCursor::Grab } else { EditorCursor::Default });
+        let is_typing_text = self.editor.borrow().typing().is_some();
+        let is_typing = is_typing_text || self.ui.get_field_has_keys();
+        if !is_typing && shortcut == Shortcut::plain(vk::SPACE) && self.ui.get_canvas_has_keys() {
+            self.space_is_down.set(true);
+            self.ui.set_cursor(EditorCursor::Grab);
             return EventResult::PreventDefault;
-        }
-        if !is_down {
-            return EventResult::Propagate;
         }
         let action = app().and_then(|app| app.settings().shortcuts.editor_action(shortcut));
         if let Some(action) = action.filter(|a| !is_typing || works_while_typing(*a, shortcut)) {
@@ -454,9 +483,9 @@ impl EditorWindow {
             return EventResult::PreventDefault;
         }
         if is_typing || !self.ui.get_canvas_has_keys() {
-            // Esc leaves a button that has the keyboard, so that it always leads back to the canvas.
-            if !is_typing && shortcut == Shortcut::plain(vk::ESCAPE) {
-                self.ui.invoke_focus_canvas();
+            // Esc leaves a button that has the keyboard, so that it always leads back to the work.
+            if is_escape && !self.ui.get_field_has_keys() && !self.ui.get_text_has_keys() {
+                self.focus_work();
                 return EventResult::PreventDefault;
             }
             return EventResult::Propagate;
@@ -539,7 +568,16 @@ impl EditorWindow {
             }
         }
         // The button may be gone now, and the keyboard would be gone with it.
-        self.ui.invoke_focus_canvas();
+        self.focus_work();
+    }
+
+    /// Gives the keyboard to the text that is being typed, or else to the canvas.
+    fn focus_work(&self) {
+        if self.ui.get_is_typing() {
+            self.ui.invoke_focus_text();
+        } else {
+            self.ui.invoke_focus_canvas();
+        }
     }
 
     fn choose_tool(&self, tool: Tool) {
@@ -565,7 +603,7 @@ impl EditorWindow {
 
     fn number_typed(&self, text: &str) {
         if let Some(number) = text.trim().parse::<u32>().ok().filter(|n| *n <= MAX_START) {
-            self.change(|e, now| e.set_number(number, now));
+            self.change(|e, now| e.type_number(number, now));
         }
     }
 
@@ -672,7 +710,7 @@ impl EditorWindow {
         self.follow_typing();
         let editor = self.editor.borrow();
         let doc = editor.document();
-        let drawn = app.renderer().export(doc);
+        let drawn = app.draw(|r| r.export(doc));
         // A smaller image covers less of a screen, unless it counts as less dense too.
         let scale = doc.scale * doc.output_size().0 as f32 / doc.crop.width().max(1) as f32;
         match drawn {
@@ -688,25 +726,18 @@ impl EditorWindow {
 
     fn copy(&self, then_close: bool) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        self.editor.borrow_mut().mark_saved();
+        let (job, owner) = (self.begin_job(), app.clipboard_owner());
         if then_close {
-            // The window goes at once, and comes back if copying fails.
-            self.is_leaving.set(true);
-            let _ = self.ui.hide();
+            self.leave();
         }
-        let (id, owner) = (self.id, app.clipboard_owner());
-        app.in_background(
+        app.copy_in_background(
             move || clipboard::copy(owner, &image, &png::encode(&image, scale), scale).map_err(|e| e.to_string()),
             move |app, copied| {
-                let Some(window) = app.editor(id) else { return };
                 if let Err(error) = &copied {
                     tracing::warn!(%error, "cannot copy");
                 }
-                match (copied, then_close) {
-                    (Ok(()), true) => window.close(),
-                    (Ok(()), false) => window.succeeded(Message::plain("Copied to the clipboard")),
-                    (Err(_), _) => window.failed("Another app is using the clipboard. Try again."),
-                }
+                let copied = copied.map(|()| Message::plain("Copied to the clipboard"));
+                job.end(app, copied.map_err(|_| "Another app is using the clipboard. Try again.".to_owned()));
             },
         );
     }
@@ -728,36 +759,52 @@ impl EditorWindow {
         });
     }
 
-    fn write(&self, write: impl FnOnce(&crate::saving::SavedFile, &[u8]) -> std::io::Result<PathBuf> + Send + 'static) {
+    fn write(&self, write: impl FnOnce(&SavedFile, &[u8]) -> std::io::Result<PathBuf> + Send + 'static) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        self.editor.borrow_mut().mark_saved();
-        let (id, file) = (self.id, self.capture.file.clone());
-        app.in_background(
-            move || write(&file, &png::encode(&image, scale)).map_err(|e| e.to_string()),
+        let (job, file) = (self.begin_job(), self.capture.file.clone());
+        app.save_in_background(
+            move || write(&file, &png::encode(&image, scale)).map_err(|e| reason(&e)),
             move |app, written| {
-                let Some(window) = app.editor(id) else { return };
-                match written {
-                    Ok(path) => {
-                        let text = format!("Saved to {}", folders::folder_name(&path));
-                        window.succeeded(Message { file: Some(path), ..Message::plain(text) });
-                    }
-                    Err(error) => window.failed(&format!("The screenshot could not be saved. {error}")),
-                }
+                let saved = written.map(|path| {
+                    let text = format!("Saved to {}", folders::folder_name(&path));
+                    Message { file: Some(path), ..Message::plain(text) }
+                });
+                job.end(app, saved.map_err(|error| format!("The screenshot could not be saved. {error}")));
             },
         );
     }
 
-    fn succeeded(&self, message: Message) {
-        self.has_failed.set(false);
-        self.tell(message);
+    /// Counts the marks as saved from now on. `failed_to` takes that back.
+    fn begin_job(&self) -> Job {
+        self.editor.borrow_mut().mark_saved();
+        self.running_jobs.set(self.running_jobs.get() + 1);
+        self.started_jobs.set(self.started_jobs.get() + 1);
+        Job { editor: self.id, number: self.started_jobs.get() }
     }
 
-    fn failed(&self, text: &str) {
-        self.has_failed.set(true);
+    fn job_ended(&self, number: u32, result: Result<Message, String>) {
+        self.running_jobs.set(self.running_jobs.get() - 1);
+        match result {
+            Err(text) => self.failed_to(&text),
+            // Another one failed in the meantime, and its message matters more.
+            Ok(_) if self.failed.get().is_some_and(|last| number <= last) => {}
+            Ok(message) => {
+                self.failed.set(None);
+                self.tell(message);
+            }
+        }
+        if self.is_leaving.get() && self.running_jobs.get() == 0 {
+            self.close();
+        }
+    }
+
+    fn failed_to(&self, text: &str) {
+        self.failed.set(Some(self.started_jobs.get()));
         self.tell(Message::error(text));
         if self.is_leaving.take() {
             let _ = self.ui.show();
             self.bring_to_front();
+            self.focus_work();
             if let Some(app) = app() {
                 app.keep_running();
             }
@@ -766,12 +813,10 @@ impl EditorWindow {
 
     /// Shows a message in the bottom bar for a few seconds.
     pub fn tell(&self, message: Message) {
-        self.ui.set_message_is_error(message.is_error);
-        self.ui.set_message_has_file(message.file.is_some());
+        self.ui.invoke_tell(message.text.into(), message.is_error, message.file.is_some());
         if message.file.is_some() {
             self.saved_to.replace(message.file);
         }
-        self.ui.set_message(message.text.into());
     }
 
     // Closing
@@ -781,17 +826,35 @@ impl EditorWindow {
         if self.is_leaving.get() {
             return;
         }
-        if self.can_close() {
-            self.close();
+        if self.is_safe() {
+            self.leave();
         } else {
             self.bring_to_front();
             self.ui.invoke_ask_to_close();
         }
     }
 
-    /// Whether closing has to wait for the person or for the clipboard.
+    /// Whether the marks are copied or saved, or are about to be.
+    fn is_safe(&self) -> bool {
+        self.editor.borrow().is_saved() && self.failed.get().is_none()
+    }
+
+    /// Hides the window at once, and closes it when nothing is being copied or saved. It comes back if that fails.
+    fn leave(&self) {
+        if self.running_jobs.get() == 0 {
+            return self.close();
+        }
+        self.is_leaving.set(true);
+        let _ = self.ui.hide();
+    }
+
+    pub fn is_leaving(&self) -> bool {
+        self.is_leaving.get()
+    }
+
+    /// Whether the window can close right now without losing marks.
     pub fn can_close(&self) -> bool {
-        !self.is_leaving.get() && self.editor.borrow().is_saved() && !self.has_failed.get()
+        self.is_safe() && self.running_jobs.get() == 0
     }
 
     fn answered(&self, answer: CloseAnswer) {
@@ -800,7 +863,7 @@ impl EditorWindow {
             CloseAnswer::CopyAndClose => self.copy(true),
             CloseAnswer::Discard => self.close(),
             CloseAnswer::Cancel => {
-                self.ui.invoke_focus_canvas();
+                self.focus_work();
                 if let Some(app) = app() {
                     app.keep_running();
                 }
@@ -822,6 +885,22 @@ impl EditorWindow {
 
     pub fn bring_to_front(&self) {
         windowing::bring_to_front(self.ui.window());
+    }
+}
+
+/// A copy or save that runs on another thread.
+struct Job {
+    editor: u64,
+    number: u32,
+}
+
+impl Job {
+    fn end(self, app: &App, result: Result<Message, String>) {
+        match (app.editor(self.editor), result) {
+            (Some(window), result) => window.job_ended(self.number, result),
+            (None, Err(text)) => app.complain(&text),
+            (None, Ok(_)) => {}
+        }
     }
 }
 

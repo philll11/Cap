@@ -9,6 +9,8 @@ export component Card inherits Window {
     // Without a label there is no button.
     in property <string> action;
     in property <length> text-size: 14px;
+    out property <length> card-width: root.width;
+    out property <length> card-height: root.height;
     callback act();
     callback dismiss();
 
@@ -16,8 +18,8 @@ export component Card inherits Window {
     no-frame: true;
     always-on-top: true;
     default-font-size: root.text-size;
-    width: 380px;
-    height: 88px;
+    width: 100px + 20rem;
+    height: max(88px, content.preferred-height);
     background: Palette.background;
 
     Timer {
@@ -34,7 +36,7 @@ export component Card inherits Window {
 
     // Holds everything, so that the pointer on a button still counts as on the card.
     touch := TouchArea {
-        HorizontalLayout {
+        content := HorizontalLayout {
             padding: 12px;
             spacing: 12px;
 

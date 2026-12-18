@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use cap::{
     app, identity,
-    instance::{self, Instance},
+    instance::{self, Start},
     launch::{Command, Launch},
     report,
 };
@@ -19,19 +19,36 @@ fn main() -> ExitCode {
         }
     };
     let name = instance::name(launch.data_dir.as_deref());
-    let claimed = match Instance::claim(&name) {
-        Ok(claimed) => claimed,
+    let ends = launch.uninstall || launch.command == Some(Command::Quit);
+    let command = if ends { Command::Quit } else { launch.command.unwrap_or(Command::Preferences) };
+    let _instance = match instance::start(&name) {
+        Ok(Start::Run(instance)) => instance,
+        // At sign-in nobody asked for a window.
+        Ok(_) if launch.autostart => return ExitCode::SUCCESS,
+        Ok(Start::Ask(window)) => {
+            if !instance::send(&name, window, command) {
+                return ExitCode::FAILURE;
+            }
+            if launch.uninstall {
+                app::undo_windows_changes(&launch);
+            }
+            return ExitCode::SUCCESS;
+        }
+        Ok(Start::Busy) => {
+            if !ends {
+                report::say(&format!("{} is still saving a screenshot. Try again in a moment.", identity::NAME));
+            }
+            return ExitCode::FAILURE;
+        }
         Err(error) => {
             report::say(&format!("{} could not start. {error}", identity::NAME));
             return ExitCode::FAILURE;
         }
     };
-    let Some(_instance) = claimed else {
-        // At sign-in nobody asked for a window.
-        let done = launch.autostart || instance::send(&name, launch.command.unwrap_or(Command::Preferences));
-        return if done { ExitCode::SUCCESS } else { ExitCode::FAILURE };
-    };
-    if launch.command == Some(Command::Quit) {
+    if launch.uninstall {
+        app::undo_windows_changes(&launch);
+    }
+    if ends {
         return ExitCode::SUCCESS;
     }
     // SAFETY: the text outlives the call. Without it, the taskbar groups the windows under the file name.

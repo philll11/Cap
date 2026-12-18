@@ -17,10 +17,13 @@ export component AboutWindow inherits Window {
     icon: @image-url("../assets/cap.svg");
     default-font-size: root.text-size;
     background: Palette.background;
-    width: 440px;
+    width: 20px + 30rem;
     height: content.preferred-height;
 
-    FocusScope {
+    forward-focus: scope;
+
+    scope := FocusScope {
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.dismissed();

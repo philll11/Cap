@@ -27,6 +27,7 @@ use crate::{
     keys, windowing,
 };
 
+/// Logical size at the normal text size.
 const SIZE: (f32, f32) = (640.0, 640.0);
 /// Nothing arrives when another program takes the keys, so after this long the window says so.
 const SILENCE: Duration = Duration::from_secs(4);
@@ -68,7 +69,11 @@ pub struct Preferences {
 impl Preferences {
     pub fn open(tab: Tab) -> Result<Rc<Self>, slint::PlatformError> {
         let ui = Ui::new()?;
-        ui.set_text_size(windowing::text_size());
+        let text_size = windowing::text_size();
+        ui.set_text_size(text_size);
+        // The fields grow with the text, and the list scrolls when it gets too long for the screen.
+        let size = windowing::fitting((SIZE.0 + 20.0 * (text_size - windowing::TEXT), SIZE.1));
+        ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
         let rows = Rc::new(VecModel::default());
         ui.set_rows(rows.clone().into());
         let window = Rc::new(Self {
@@ -83,7 +88,7 @@ impl Preferences {
         window.connect();
         window.refresh();
         window.show(tab);
-        windowing::show_centred(window.ui.window(), SIZE)?;
+        windowing::show_centred(window.ui.window(), size)?;
         Ok(window)
     }
 
@@ -143,11 +148,15 @@ impl Preferences {
         on!(on_accept_offer, |window, app, row| window.accept_offer(&app, row as usize));
         on!(on_dismiss, |window, _app, _row| window.note.replace(None));
         on!(on_reset_all, |window, app| {
+            window.stop_recording(&app);
             window.note.replace(None);
             app.change_settings(|s| s.shortcuts.reset_all());
             app.apply_shortcuts();
         });
-        on!(on_take_key, |_window, app| app.take_print_screen());
+        on!(on_take_key, |window, app| {
+            window.stop_recording(&app);
+            app.take_print_screen();
+        });
         on!(on_open_windows_settings, |_window, app| app.open_keyboard_settings());
 
         self.ui.window().on_close_requested({
@@ -275,7 +284,7 @@ impl Preferences {
     fn stop_recording(&self, app: &App) {
         if self.recording.take().is_some() {
             self.silence.stop();
-            app.apply_shortcuts();
+            app.stop_recording();
         }
     }
 
@@ -353,30 +362,39 @@ impl Preferences {
     }
 
     fn accept_offer(&self, app: &App, row: usize) {
+        self.stop_recording(app);
         let offer = self.note.borrow().as_ref().filter(|n| n.row == row).and_then(|n| n.offer);
         match offer {
-            Some(Offer::UseHere(shortcut, other)) => {
-                app.change_settings(|s| s.shortcuts.set(other, None));
-                self.save(app, row, Some(shortcut));
-            }
+            Some(Offer::UseHere(shortcut, other)) => self.store(app, row, Some(shortcut), Some(other)),
             Some(Offer::TryAgain(shortcut)) => self.save(app, row, Some(shortcut)),
             // The shortcut from the settings did not work, and the row itself offered to try again.
             None => app.apply_shortcuts(),
         }
     }
 
-    /// Stores the keys and starts using them. Keys that another program holds leave everything as it is.
     fn save(&self, app: &App, row: usize, shortcut: Option<Shortcut>) {
+        self.store(app, row, shortcut, None);
+    }
+
+    /// Stores the keys, taking them from `other`, and starts using them. Keys that another program holds leave
+    /// everything as it is.
+    fn store(&self, app: &App, row: usize, shortcut: Option<Shortcut>, other: Option<Action>) {
         let action = self.actions[row];
         self.note.replace(None);
         let is_new = app.settings().shortcuts.get(action) != shortcut;
         if let Some(shortcut) = shortcut.filter(|_| is_new && action.scope() == Scope::Global)
             && let Err(trouble) = app.try_shortcut(&shortcut)
         {
-            self.tell(row, explain(trouble, &shortcut), true, Some(Offer::TryAgain(shortcut)));
+            let offer = other.map_or(Offer::TryAgain(shortcut), |other| Offer::UseHere(shortcut, other));
+            self.tell(row, explain(trouble, &shortcut), true, Some(offer));
             return app.apply_shortcuts();
         }
-        app.change_settings(|s| s.shortcuts.set(action, shortcut));
+        app.change_settings(|s| {
+            if let Some(other) = other {
+                s.shortcuts.set(other, None);
+            }
+            s.shortcuts.set(action, shortcut);
+        });
         app.apply_shortcuts();
         if let Some(Verdict::Warn(text)) = shortcut.map(|s| check(s, action.scope())) {
             self.tell(row, text, false, None);
@@ -400,7 +418,9 @@ pub fn explain(trouble: Trouble, shortcut: &Shortcut) -> String {
 /// The title above the first action of each group.
 fn heading(action: Action) -> (&'static str, &'static str) {
     match action {
-        Action::Capture => ("Capture", "Work in every app"),
+        Action::Capture => {
+            ("Capture", "Work in every app. Print Screen can fail while an administrator window is in front.")
+        }
         Action::Tool(Tool::Select) => ("Tools", "Work while the editor is open"),
         Action::CopyAndClose => ("Editor", "Work while the editor is open"),
         _ => ("", ""),

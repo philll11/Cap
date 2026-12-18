@@ -101,8 +101,8 @@ component SizeButton {
     in property <bool> shows-focus;
     callback clicked();
 
-    width: 32px;
-    height: 28px;
+    width: 11px + 1.5rem;
+    height: 7px + 1.5rem;
     accessible-role: AccessibleRole.button;
     accessible-label: root.name;
     accessible-checkable: true;
@@ -195,15 +195,16 @@ export component EditorWindow inherits Window {
     // Bottom bar
     in property <string> image-size;
     in property <string> zoom;
-    in-out property <string> message;
-    in property <bool> message-is-error;
-    in property <bool> message-has-file;
+    private property <string> message;
+    private property <bool> message-is-error;
+    private property <bool> message-has-file;
     // Read out by screen readers, and not shown.
     in property <string> announcement;
 
     in-out property <bool> asks-to-close;
 
     out property <bool> canvas-has-keys: canvas-scope.has-focus;
+    out property <bool> text-has-keys: text-box.has-focus;
     out property <bool> field-has-keys: number-field.has-focus || width-field.has-focus || height-field.has-focus;
 
     callback choose-tool(index: int);
@@ -212,6 +213,7 @@ export component EditorWindow inherits Window {
     callback number-typed(text: string);
     callback width-typed(text: string);
     callback height-typed(text: string);
+    callback number-finished();
     callback choose-percentage(percentage: int);
     callback choose-screen-size();
     callback pressed(button: EditorButton);
@@ -224,6 +226,20 @@ export component EditorWindow inherits Window {
     callback text-finished();
     callback answered(answer: CloseAnswer);
 
+    // Shows a message in the bottom bar.
+    public function tell(text: string, is-error: bool, has-file: bool) {
+        root.message = text;
+        root.message-is-error = is-error;
+        root.message-has-file = has-file;
+        // An error stays until something else happens.
+        if is-error {
+            message-timer.stop();
+        } else if message-timer.running {
+            message-timer.restart();
+        } else {
+            message-timer.start();
+        }
+    }
     public function focus-canvas() {
         canvas-scope.focus();
     }
@@ -244,7 +260,7 @@ export component EditorWindow inherits Window {
     icon: @image-url("../assets/cap.svg");
     default-font-size: root.text-size;
     background: Palette.background;
-    min-width: max(880px, toolbar.min-width);
+    min-width: max(880px, toolbar.min-width, options.min-width);
     min-height: 420px;
 
     property <[image]> tool-icons: [
@@ -272,14 +288,6 @@ export component EditorWindow inherits Window {
     changed canvas-height => {
         root.canvas-changed();
     }
-    changed message => {
-        // An error stays until something else happens.
-        if root.message == "" || root.message-is-error {
-            message-timer.stop();
-        } else {
-            message-timer.restart();
-        }
-    }
 
     message-timer := Timer {
         interval: 6s;
@@ -292,7 +300,7 @@ export component EditorWindow inherits Window {
 
     VerticalLayout {
         toolbar := HorizontalLayout {
-            height: 48px;
+            height: 27px + 1.5rem;
             padding: 4px;
             padding-left: 8px;
             padding-right: 8px;
@@ -384,15 +392,15 @@ export component EditorWindow inherits Window {
                     }
 
                     Tooltip {
-                        text: @markdown("Copy and close (\{root.copy-keys})");
+                        text: root.copy-keys == "" ? @markdown("Copy and close") : @markdown("Copy and close (\{root.copy-keys})");
                     }
                 }
             }
         }
 
         // Keeps its height when it is empty, so that the canvas never jumps.
-        HorizontalLayout {
-            height: 40px;
+        options := HorizontalLayout {
+            height: 19px + 1.5rem;
             padding: 6px;
             padding-left: 14px;
             padding-right: 14px;
@@ -432,7 +440,7 @@ export component EditorWindow inherits Window {
             if root.has-size: VerticalDivider { }
 
             if root.has-size: sizes := FocusScope {
-                width: 3 * 32px;
+                width: 33px + 4.5rem;
                 focus-on-click: false;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.size-index > 0 {
@@ -485,6 +493,9 @@ export component EditorWindow inherits Window {
                         done => {
                             root.focus-canvas();
                         }
+                        left => {
+                            root.number-finished();
+                        }
                     }
                 }
             }
@@ -503,7 +514,10 @@ export component EditorWindow inherits Window {
 
                     width-field := NumberField {
                         name: "Width in pixels";
-                        text-space: 44px;
+                        text-space: 2px + 3rem;
+                        left => {
+                            root.number-finished();
+                        }
                         value: root.output-width;
                         typed(text) => {
                             root.width-typed(text);
@@ -520,7 +534,10 @@ export component EditorWindow inherits Window {
 
                     height-field := NumberField {
                         name: "Height in pixels";
-                        text-space: 44px;
+                        text-space: 2px + 3rem;
+                        left => {
+                            root.number-finished();
+                        }
                         value: root.output-height;
                         typed(text) => {
                             root.height-typed(text);
@@ -679,7 +696,7 @@ export component EditorWindow inherits Window {
                     root.text-changed();
                 }
                 key-pressed(event) => {
-                    if event.text == Key.Escape || (event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control) {
+                    if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab || (event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control) {
                         root.text-finished();
                         return EventResult.accept;
                     }
@@ -694,7 +711,7 @@ export component EditorWindow inherits Window {
         }
 
         HorizontalLayout {
-            height: 32px;
+            height: 11px + 1.5rem;
             padding-left: 14px;
             padding-right: 6px;
             padding-top: 2px;
@@ -747,7 +764,7 @@ export component EditorWindow inherits Window {
             }
 
             TextButton {
-                min-width: 56px;
+                min-width: 14px + 3rem;
                 text: root.zoom;
                 name: "Zoom " + root.zoom + ", show at 100%";
                 tip: "Show at 100%";

@@ -7,9 +7,7 @@ use slint::{ComponentHandle, SharedPixelBuffer};
 
 use crate::{Card, capture::pointer, windowing};
 
-/// Size of the card, as in `card.slint`, and its distance to the edges of the screen.
-const WIDTH: f32 = 380.0;
-const HEIGHT: f32 = 88.0;
+/// Distance to the edges of the screen.
 const MARGIN: f32 = 12.0;
 /// Size of the small picture.
 const PICTURE: (f32, f32) = (96.0, 64.0);
@@ -76,7 +74,7 @@ impl Notices {
                 }
             });
         }
-        let area = corner();
+        let area = corner((card.get_card_width(), card.get_card_height()));
         windowing::place(card.window(), &area);
         windowing::quietly(|| card.show())?;
         windowing::style_card(card.window());
@@ -85,20 +83,20 @@ impl Notices {
     }
 }
 
-/// The bottom right of the monitor that the person is looking at.
-fn corner() -> PxRect {
+/// The bottom right of the monitor that the person is looking at, for a card of this logical size.
+fn corner((width, height): (f32, f32)) -> PxRect {
     let windowing::WorkArea { area, scale } = windowing::WorkArea::at(pointer());
     let units = |length: f32| (length * scale).round() as i32;
     let (right, bottom) = (area.right - units(MARGIN), area.bottom - units(MARGIN));
-    PxRect::new(right - units(WIDTH), bottom - units(HEIGHT), right, bottom)
+    PxRect::new(right - units(width), bottom - units(height), right, bottom)
 }
 
 /// A small copy of an image. It is sharp enough for the scale of every monitor.
-pub fn thumbnail(renderer: &crate::render::Renderer, image: &Bitmap) -> Option<slint::Image> {
+pub fn thumbnail(renderer: &crate::render::Renderer, image: &Bitmap) -> windows_canvas::Result<slint::Image> {
     let (width, height) = (image.width() as f32, image.height() as f32);
     let shrink = (PICTURE.0 * 2.5 / width).min(PICTURE.1 * 2.5 / height).min(1.0);
     let size = ((width * shrink).round().max(1.0) as u32, (height * shrink).round().max(1.0) as u32);
-    Some(to_slint(&renderer.resized(image, size).ok()?))
+    Ok(to_slint(&renderer.resized(image, size)?))
 }
 
 /// Copies an image to the format that Slint draws.

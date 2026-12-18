@@ -32,13 +32,14 @@ pub struct Hotkeys {
     window: HWND,
     active: Vec<(i32, Action)>,
     recorder: Vec<(i32, Shortcut)>,
+    is_recording: bool,
     trouble: Vec<(Action, Trouble)>,
 }
 
 impl Hotkeys {
     /// `window` receives `WM_HOTKEY`. It must belong to the current thread.
     pub fn new(window: HWND) -> Self {
-        Self { window, active: Vec::new(), recorder: Vec::new(), trouble: Vec::new() }
+        Self { window, active: Vec::new(), recorder: Vec::new(), is_recording: false, trouble: Vec::new() }
     }
 
     /// Registers the shortcuts of every action that works in all programs. Call it again after a change.
@@ -61,6 +62,7 @@ impl Hotkeys {
     /// Windows does not tell a window when Print Screen goes down, so that key has to arrive as a shortcut.
     pub fn record(&mut self) {
         self.release();
+        self.is_recording = true;
         for bits in 0..8 {
             let shortcut = Shortcut {
                 ctrl: bits & 1 != 0,
@@ -72,6 +74,15 @@ impl Hotkeys {
                 self.recorder.push((RECORDER + bits, shortcut));
             }
         }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.is_recording
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.release();
+        self.is_recording = false;
     }
 
     /// The combination behind the id in a `WM_HOTKEY` message, while recording.
@@ -127,7 +138,7 @@ pub fn register(window: HWND, id: i32, shortcut: &Shortcut) -> Result<(), Troubl
         }
     }
     // SAFETY: `window` belongs to this thread.
-    unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(shortcut.key)) }.map_err(|error| {
+    unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(shortcut.watched_key())) }.map_err(|error| {
         if error.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() { Trouble::Taken } else { Trouble::Refused }
     })
 }
