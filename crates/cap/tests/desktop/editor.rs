@@ -1,6 +1,6 @@
 //! Marks, and what happens to them.
 
-use std::{thread::sleep, time::Duration};
+use std::{fs, thread::sleep, time::Duration};
 
 use crate::driver::*;
 
@@ -126,4 +126,69 @@ fn two_editors_do_not_mix_their_marks() {
             until("the other editor gets the keyboard", || other.has_focus().then_some(()));
         }
     }
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn saving_takes_the_copy_of_the_same_capture_along() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("along", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    let (x, y) = editor.middle();
+    press(&[u16::from(b'N')]);
+    click((x, y));
+    let before = copies();
+    press(&[CTRL, u16::from(b'S')]);
+    let marked = copied_after(before);
+    let file = cap.saved_file();
+    assert!(marked.pixels() != plain.pixels(), "the copy has no mark");
+    assert!(
+        marked.pixels() == decode(&fs::read(&file).expect("read the file")).pixels(),
+        "the copy is another version"
+    );
+    until("the copy is done", || editor.control("Copied, and saved to shots"));
+
+    let save_again = || {
+        let written = || fs::metadata(&file).and_then(|file| file.modified()).ok();
+        let (time, before) = (written(), copies());
+        press(&[CTRL, u16::from(b'S')]);
+        until("the file is new", || written().filter(|now| Some(*now) != time));
+        // Asking for the end of the session waits for every copy and save.
+        until("the save is done", || cap.lets_the_session_end().then_some(()));
+        assert_eq!(copies(), before, "something was copied");
+    };
+    // The clipboard holds this version.
+    save_again();
+    // The clipboard belongs to another program.
+    empty_the_clipboard();
+    click((x + 100, y));
+    save_again();
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_late_automatic_save_leaves_the_marks_in_the_file() {
+    let _turn = desktop();
+    let board = Board::open();
+    let mut cap = Cap::start("late", "[after-capture]\nopen-editor = true\ncopy = true\nsave = true");
+    let held = HeldClipboard::take();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let editor = cap.editor();
+    press(&[u16::from(b'N')]);
+    click(editor.middle());
+    press(&[CTRL, u16::from(b'S')]);
+    cap.saved_file();
+    drop(held);
+    // Quitting waits for every copy and save.
+    assert!(cap.start_again("--quit"));
+    assert!(!cap.is_running());
+    let [file] = &cap.shots()[..] else { panic!("one capture has one file: {:?}", cap.shots()) };
+    let saved = decode(&fs::read(file).expect("read the file"));
+    assert!(!Board::is_in(&saved, 0, 0), "the file has no mark");
 }
