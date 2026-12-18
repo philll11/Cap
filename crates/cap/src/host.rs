@@ -1,0 +1,127 @@
+//! A hidden window that receives what Windows and other programs send to this one.
+
+use std::cell::Cell;
+
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+            },
+        },
+        UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, MSGFLT_ALLOW, RegisterClassW,
+            RegisterWindowMessageW, SetForegroundWindow, WM_HOTKEY, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        },
+    },
+    core::{HSTRING, Result, w},
+};
+
+use crate::launch::Command;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    /// The shortcut with this id was pressed.
+    Hotkey(i32),
+    /// Another copy of the program passed this on.
+    Command(Command),
+    /// Explorer started again.
+    TaskbarCreated,
+    Locked,
+    Unlocked,
+}
+
+/// Numbers that Windows gives to the two messages that have no fixed number.
+#[derive(Clone, Copy, Default)]
+struct Messages {
+    command: u32,
+    taskbar_created: u32,
+}
+
+thread_local! {
+    static HANDLER: Cell<Option<fn(Event)>> = const { Cell::new(None) };
+    static MESSAGES: Cell<Messages> = const { Cell::new(Messages { command: 0, taskbar_created: 0 }) };
+}
+
+pub struct Host {
+    window: HWND,
+}
+
+impl Host {
+    /// `name` becomes the class of the window, under which other copies of the program find it.
+    ///
+    /// It is an ordinary window that is never shown, because Windows does not tell message-only windows that
+    /// Explorer started again.
+    pub fn new(name: &str, handler: fn(Event)) -> Result<Self> {
+        let name = HSTRING::from(name);
+        // SAFETY: the texts outlive the calls, and the procedure lives as long as the program.
+        unsafe {
+            let messages = Messages {
+                command: RegisterWindowMessageW(&name),
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            };
+            HANDLER.set(Some(handler));
+            MESSAGES.set(messages);
+            let instance = GetModuleHandleW(None)?;
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance.into(),
+                lpszClassName: windows::core::PCWSTR(name.as_ptr()),
+                ..Default::default()
+            });
+            let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let window =
+                CreateWindowExW(style, &name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
+            // Only matters when this copy runs as administrator and the sender does not.
+            for message in [messages.command, messages.taskbar_created] {
+                let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
+            }
+            let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+            Ok(Self { window })
+        }
+    }
+
+    pub fn window(&self) -> HWND {
+        self.window
+    }
+
+    /// Takes the keyboard from the window in front, so that a window that opens next can have it.
+    pub fn take_focus(&self) {
+        // SAFETY: a plain call for a window of this thread. Windows refuses when the person is busy elsewhere.
+        let _ = unsafe { SetForegroundWindow(self.window) };
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            let _ = WTSUnRegisterSessionNotification(self.window);
+            let _ = DestroyWindow(self.window);
+        }
+    }
+}
+
+unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let messages = MESSAGES.get();
+    let event = match message {
+        WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
+        WM_WTSSESSION_CHANGE => match wparam.0 as u32 {
+            WTS_SESSION_LOCK => Some(Event::Locked),
+            WTS_SESSION_UNLOCK => Some(Event::Unlocked),
+            _ => None,
+        },
+        m if m == messages.command && m != 0 => Command::from_number(wparam.0).map(Event::Command),
+        m if m == messages.taskbar_created && m != 0 => Some(Event::TaskbarCreated),
+        _ => None,
+    };
+    if let (Some(event), Some(handler)) = (event, HANDLER.get()) {
+        handler(event);
+        return LRESULT(0);
+    }
+    // SAFETY: the arguments are passed on unchanged.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}

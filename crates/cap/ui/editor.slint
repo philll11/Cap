@@ -1,0 +1,839 @@
+import { Button, Palette } from "std-widgets.slint";
+import { ChosenBar, FocusRing, IconButton, Look, NumberField, TextButton, VerticalDivider } from "parts.slint";
+
+export enum PointerStep {
+    down,
+    up,
+    move,
+    cancel,
+}
+
+export enum EditorCursor {
+    default,
+    cross,
+    move,
+    text,
+    grab,
+    resize-across,
+    resize-down,
+    resize-rising,
+    resize-falling,
+}
+
+// Everything that a click in the window can ask for, apart from the options.
+export enum EditorButton {
+    undo,
+    redo,
+    save,
+    copy-and-close,
+    zoom-in,
+    zoom-out,
+    actual-size,
+    fit,
+    apply-crop,
+    leave-tool,
+    show-file,
+}
+
+export enum CloseAnswer {
+    copy-and-close,
+    discard,
+    cancel,
+}
+
+// In the order of `Color::ALL`.
+export struct Swatch {
+    name: string,
+    fill: color,
+}
+
+component SwatchButton {
+    in property <Swatch> swatch;
+    in property <bool> active;
+    in property <bool> shows-focus;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.swatch.name;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    if root.active: Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: Palette.accent-background;
+    }
+
+    Rectangle {
+        width: area.has-hover && !root.active ? 24px : 20px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.swatch.fill;
+        border-width: 1px;
+        border-color: Look.ring;
+    }
+
+    area := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+
+        Tooltip {
+            text: @markdown("\{root.swatch.name}");
+        }
+    }
+
+    if root.shows-focus: FocusRing { }
+}
+
+component SizeButton {
+    in property <string> letter;
+    in property <string> name;
+    in property <bool> active;
+    in property <bool> shows-focus;
+    callback clicked();
+
+    width: 32px;
+    height: 28px;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Rectangle {
+        border-radius: 5px;
+        background: area.has-hover && !root.active ? Look.hover : root.active ? Look.selected : transparent;
+    }
+
+    if root.active: ChosenBar {
+        y: parent.height - self.height;
+    }
+
+    Text {
+        text: root.letter;
+        color: root.active ? Palette.accent-background : Palette.foreground;
+        font-weight: root.active ? 600 : 400;
+    }
+
+    area := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+
+        Tooltip {
+            text: @markdown("\{root.name}");
+        }
+    }
+
+    if root.shows-focus: FocusRing { }
+}
+
+export component EditorWindow inherits Window {
+    in property <string> window-title: "Cap";
+    in property <length> text-size: 14px;
+
+    // Toolbar
+    in property <[string]> tool-names;
+    in property <[string]> tool-keys;
+    in property <int> tool;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> undo-keys;
+    in property <string> redo-keys;
+    in property <string> save-keys;
+    in property <string> copy-keys;
+
+    // Options of the tool or of the selected mark
+    in property <[Swatch]> swatches;
+    in property <bool> has-color;
+    in property <int> color-index;
+    in property <bool> has-size;
+    in property <int> size-index;
+    in property <bool> has-number;
+    in property <string> number-name;
+    in property <string> number;
+    in property <bool> is-cropping;
+    in property <bool> is-resizing;
+    in property <string> output-width;
+    in property <string> output-height;
+    in property <bool> has-screen-size;
+    in property <string> hint;
+
+    // Canvas
+    in property <[image]> tiles;
+    in property <int> tile-columns: 1;
+    in property <length> tile-side: 256px;
+    in property <EditorCursor> cursor;
+    in property <string> canvas-description;
+    out property <length> canvas-width: canvas.width;
+    out property <length> canvas-height: canvas.height;
+    out property <bool> is-dark: Look.dark;
+
+    // Text that is being typed. The canvas draws it, and the invisible input on top handles the keyboard.
+    in property <bool> is-typing;
+    in property <length> text-x;
+    in property <length> text-y;
+    in property <length> text-width;
+    in property <length> text-height;
+    in property <length> text-font: 14px;
+    out property <string> typed-text: text-box.text;
+    out property <string> typed-preedit: text-box.preedit-text;
+    out property <int> typed-cursor: text-box.cursor-position-byte-offset;
+    out property <int> typed-anchor: text-box.anchor-position-byte-offset;
+
+    // Bottom bar
+    in property <string> image-size;
+    in property <string> zoom;
+    in-out property <string> message;
+    in property <bool> message-is-error;
+    in property <bool> message-has-file;
+    // Read out by screen readers, and not shown.
+    in property <string> announcement;
+
+    in-out property <bool> asks-to-close;
+
+    out property <bool> canvas-has-keys: canvas-scope.has-focus;
+    out property <bool> field-has-keys: number-field.has-focus || width-field.has-focus || height-field.has-focus;
+
+    callback choose-tool(index: int);
+    callback choose-color(index: int);
+    callback choose-size(index: int);
+    callback number-typed(text: string);
+    callback width-typed(text: string);
+    callback height-typed(text: string);
+    callback choose-percentage(percentage: int);
+    callback choose-screen-size();
+    callback pressed(button: EditorButton);
+    callback pointer(step: PointerStep, button: PointerEventButton, x: length, y: length, shift: bool);
+    callback pointer-left();
+    callback double-clicked(x: length, y: length);
+    callback scrolled(x: length, y: length, dx: length, dy: length, control: bool, shift: bool);
+    callback canvas-changed();
+    callback text-changed();
+    callback text-finished();
+    callback answered(answer: CloseAnswer);
+
+    public function focus-canvas() {
+        canvas-scope.focus();
+    }
+    public function start-typing(text: string, length: int) {
+        text-box.text = text;
+        text-box.focus();
+        text-box.set-selection-offsets(length, length);
+    }
+    public function focus-text() {
+        text-box.focus();
+    }
+    public function ask-to-close() {
+        root.asks-to-close = true;
+        copy-answer.focus();
+    }
+
+    title: root.window-title;
+    icon: @image-url("../assets/cap.svg");
+    default-font-size: root.text-size;
+    background: Palette.background;
+    min-width: max(880px, toolbar.min-width);
+    min-height: 420px;
+
+    property <[image]> tool-icons: [
+        @image-url("icons/select.svg"),
+        @image-url("icons/number.svg"),
+        @image-url("icons/arrow.svg"),
+        @image-url("icons/line.svg"),
+        @image-url("icons/rectangle.svg"),
+        @image-url("icons/ellipse.svg"),
+        @image-url("icons/pen.svg"),
+        @image-url("icons/text.svg"),
+        @image-url("icons/bubble.svg"),
+        @image-url("icons/highlight.svg"),
+        @image-url("icons/obfuscate.svg"),
+        @image-url("icons/crop.svg"),
+        @image-url("icons/resize.svg"),
+    ];
+
+    changed is-dark => {
+        root.canvas-changed();
+    }
+    changed canvas-width => {
+        root.canvas-changed();
+    }
+    changed canvas-height => {
+        root.canvas-changed();
+    }
+    changed message => {
+        // An error stays until something else happens.
+        if root.message == "" || root.message-is-error {
+            message-timer.stop();
+        } else {
+            message-timer.restart();
+        }
+    }
+
+    message-timer := Timer {
+        interval: 6s;
+        running: false;
+        triggered => {
+            self.stop();
+            root.message = "";
+        }
+    }
+
+    VerticalLayout {
+        toolbar := HorizontalLayout {
+            height: 48px;
+            padding: 4px;
+            padding-left: 8px;
+            padding-right: 8px;
+
+            tools-scope := FocusScope {
+                width: tools.preferred-width;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.LeftArrow && root.tool > 0 {
+                        root.choose-tool(root.tool - 1);
+                        return EventResult.accept;
+                    }
+                    if event.text == Key.RightArrow && root.tool < root.tool-icons.length - 1 {
+                        root.choose-tool(root.tool + 1);
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+
+                tools := HorizontalLayout {
+                    alignment: LayoutAlignment.start;
+
+                    for icon[index] in root.tool-icons: HorizontalLayout {
+                        // Groups: choosing, drawing, covering, and changing the image.
+                        if index == 1 || index == 9 || index == 11: VerticalDivider { }
+
+                        IconButton {
+                            icon: icon;
+                            name: root.tool-names[index];
+                            keys: root.tool-keys[index];
+                            active: root.tool == index;
+                            tab-stop: false;
+                            shows-focus: tools-scope.has-focus && self.active;
+                            clicked => {
+                                root.choose-tool(index);
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalDivider { }
+
+            IconButton {
+                icon: @image-url("icons/undo.svg");
+                name: "Undo";
+                keys: root.undo-keys;
+                enabled: root.can-undo;
+                clicked => {
+                    root.pressed(EditorButton.undo);
+                }
+            }
+
+            IconButton {
+                icon: @image-url("icons/redo.svg");
+                name: "Redo";
+                keys: root.redo-keys;
+                enabled: root.can-redo;
+                clicked => {
+                    root.pressed(EditorButton.redo);
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            IconButton {
+                icon: @image-url("icons/save.svg");
+                name: "Save";
+                keys: root.save-keys;
+                clicked => {
+                    root.pressed(EditorButton.save);
+                }
+            }
+
+            Rectangle {
+                width: 6px;
+            }
+
+            VerticalLayout {
+                alignment: LayoutAlignment.center;
+
+                Button {
+                    text: "Copy and close";
+                    primary: true;
+                    clicked => {
+                        root.pressed(EditorButton.copy-and-close);
+                    }
+
+                    Tooltip {
+                        text: @markdown("Copy and close (\{root.copy-keys})");
+                    }
+                }
+            }
+        }
+
+        // Keeps its height when it is empty, so that the canvas never jumps.
+        HorizontalLayout {
+            height: 40px;
+            padding: 6px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 4px;
+            alignment: LayoutAlignment.start;
+
+            if root.has-color: colors := FocusScope {
+                width: 8 * 28px + 7 * 2px;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.LeftArrow && root.color-index > 0 {
+                        root.choose-color(root.color-index - 1);
+                        return EventResult.accept;
+                    }
+                    if event.text == Key.RightArrow && root.color-index < root.swatches.length - 1 {
+                        root.choose-color(root.color-index + 1);
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: LayoutAlignment.start;
+
+                    for swatch[index] in root.swatches: SwatchButton {
+                        swatch: swatch;
+                        active: root.color-index == index;
+                        shows-focus: colors.has-focus && self.active;
+                        clicked => {
+                            root.choose-color(index);
+                        }
+                    }
+                }
+            }
+
+            if root.has-size: VerticalDivider { }
+
+            if root.has-size: sizes := FocusScope {
+                width: 3 * 32px;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.LeftArrow && root.size-index > 0 {
+                        root.choose-size(root.size-index - 1);
+                        return EventResult.accept;
+                    }
+                    if event.text == Key.RightArrow && root.size-index < 2 {
+                        root.choose-size(root.size-index + 1);
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+
+                HorizontalLayout {
+                    alignment: LayoutAlignment.start;
+
+                    for letter[index] in ["S", "M", "L"]: SizeButton {
+                        letter: letter;
+                        name: ["Small", "Medium", "Large"][index];
+                        active: root.size-index == index;
+                        shows-focus: sizes.has-focus && self.active;
+                        clicked => {
+                            root.choose-size(index);
+                        }
+                    }
+                }
+            }
+
+            // The fields always exist, because the window has to know whether one of them has the keyboard.
+            Rectangle {
+                visible: root.has-number;
+                width: root.has-number ? number-row.preferred-width : 0px;
+
+                number-row := HorizontalLayout {
+                    spacing: 8px;
+
+                    VerticalDivider { }
+
+                    Text {
+                        text: root.number-name;
+                        vertical-alignment: TextVerticalAlignment.center;
+                    }
+
+                    number-field := NumberField {
+                        name: root.number-name;
+                        value: root.number;
+                        typed(text) => {
+                            root.number-typed(text);
+                        }
+                        done => {
+                            root.focus-canvas();
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: root.is-resizing;
+                width: root.is-resizing ? size-row.preferred-width : 0px;
+
+                size-row := HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Width";
+                        vertical-alignment: TextVerticalAlignment.center;
+                    }
+
+                    width-field := NumberField {
+                        name: "Width in pixels";
+                        text-space: 44px;
+                        value: root.output-width;
+                        typed(text) => {
+                            root.width-typed(text);
+                        }
+                        done => {
+                            root.pressed(EditorButton.leave-tool);
+                        }
+                    }
+
+                    Text {
+                        text: "Height";
+                        vertical-alignment: TextVerticalAlignment.center;
+                    }
+
+                    height-field := NumberField {
+                        name: "Height in pixels";
+                        text-space: 44px;
+                        value: root.output-height;
+                        typed(text) => {
+                            root.height-typed(text);
+                        }
+                        done => {
+                            root.pressed(EditorButton.leave-tool);
+                        }
+                    }
+
+                    VerticalDivider { }
+                }
+            }
+
+            if root.is-resizing: HorizontalLayout {
+                spacing: 4px;
+
+                for percentage in [100, 75, 50, 25]: TextButton {
+                    text: percentage + "%";
+                    tip: "Resize to " + percentage + "%";
+                    clicked => {
+                        root.choose-percentage(percentage);
+                    }
+                }
+
+                if root.has-screen-size: TextButton {
+                    text: "Actual size on screen";
+                    tip: "As large as it was on your screen";
+                    clicked => {
+                        root.choose-screen-size();
+                    }
+                }
+            }
+
+            if root.is-cropping: HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Drag over the part you want to keep";
+                    vertical-alignment: TextVerticalAlignment.center;
+                    color: Look.secondary;
+                }
+
+                Button {
+                    text: "Apply";
+                    primary: true;
+                    clicked => {
+                        root.pressed(EditorButton.apply-crop);
+                    }
+                }
+
+                Button {
+                    text: "Cancel";
+                    clicked => {
+                        root.pressed(EditorButton.leave-tool);
+                    }
+                }
+            }
+
+            if root.hint != "": Text {
+                text: root.hint;
+                vertical-alignment: TextVerticalAlignment.center;
+                color: Look.secondary;
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Look.divider;
+        }
+
+        canvas := Rectangle {
+            vertical-stretch: 1;
+            horizontal-stretch: 1;
+            min-height: 100px;
+            clip: true;
+            accessible-role: AccessibleRole.image;
+            accessible-label: root.canvas-description;
+
+            for tile[index] in root.tiles: Image {
+                x: Math.mod(index, root.tile-columns) * root.tile-side;
+                y: floor(index / root.tile-columns) * root.tile-side;
+                width: root.tile-side;
+                height: root.tile-side;
+                source: tile;
+                image-rendering: ImageRendering.pixelated;
+                accessible-role: AccessibleRole.none;
+            }
+
+            canvas-scope := FocusScope {
+                focus-on-click: false;
+            }
+
+            area := TouchArea {
+                property <[MouseCursor]> shapes: [
+                    MouseCursor.default,
+                    MouseCursor.crosshair,
+                    MouseCursor.move,
+                    MouseCursor.text,
+                    MouseCursor.grabbing,
+                    MouseCursor.ew-resize,
+                    MouseCursor.ns-resize,
+                    MouseCursor.nesw-resize,
+                    MouseCursor.nwse-resize,
+                ];
+                property <int> shape: root.cursor == EditorCursor.cross ? 1 : root.cursor == EditorCursor.move ? 2 : root.cursor == EditorCursor.text ? 3 : root.cursor == EditorCursor.grab ? 4 : root.cursor == EditorCursor.resize-across ? 5 : root.cursor == EditorCursor.resize-down ? 6 : root.cursor == EditorCursor.resize-rising ? 7 : root.cursor == EditorCursor.resize-falling ? 8 : 0;
+                mouse-cursor: self.shapes[self.shape];
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        canvas-scope.focus();
+                        root.pointer(PointerStep.down, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                    } else if event.kind == PointerEventKind.up {
+                        root.pointer(PointerStep.up, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                    } else if event.kind == PointerEventKind.move {
+                        root.pointer(PointerStep.move, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                    } else {
+                        root.pointer(PointerStep.cancel, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                    }
+                }
+                double-clicked => {
+                    root.double-clicked(self.mouse-x, self.mouse-y);
+                }
+                scroll-event(event) => {
+                    root.scrolled(self.mouse-x, self.mouse-y, event.delta-x, event.delta-y, event.modifiers.control, event.modifiers.shift);
+                    return EventResult.accept;
+                }
+                changed has-hover => {
+                    if !self.has-hover {
+                        root.pointer-left();
+                    }
+                }
+            }
+
+            text-box := TextInput {
+                visible: root.is-typing;
+                x: root.text-x;
+                y: root.text-y;
+                width: root.text-width;
+                height: root.text-height;
+                single-line: false;
+                wrap: TextWrap.no-wrap;
+                font-family: "Segoe UI";
+                font-weight: 600;
+                font-size: root.text-font;
+                color: transparent;
+                selection-background-color: transparent;
+                selection-foreground-color: transparent;
+                text-cursor-width: 0px;
+                accessible-label: "Text on the screenshot";
+                edited => {
+                    root.text-changed();
+                }
+                cursor-position-changed => {
+                    root.text-changed();
+                }
+                changed preedit-text => {
+                    root.text-changed();
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Escape || (event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control) {
+                        root.text-finished();
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Look.divider;
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 14px;
+            padding-right: 6px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            spacing: 4px;
+
+            Text {
+                text: root.image-size;
+                vertical-alignment: TextVerticalAlignment.center;
+                color: Look.secondary;
+            }
+
+            Rectangle {
+                width: 12px;
+            }
+
+            Text {
+                text: root.message;
+                vertical-alignment: TextVerticalAlignment.center;
+                horizontal-stretch: root.message-has-file ? 0 : 1;
+                overflow: TextOverflow.elide;
+                color: root.message-is-error ? Look.error : Palette.foreground;
+                accessible-live-region: polite;
+            }
+
+            if root.message != "" && root.message-has-file: TextButton {
+                text: "Show in folder";
+                tip: "Open the folder with this screenshot";
+                clicked => {
+                    root.pressed(EditorButton.show-file);
+                }
+            }
+
+            Text {
+                text: "";
+                accessible-label: root.announcement;
+                accessible-live-region: polite;
+                horizontal-stretch: 1;
+            }
+
+            IconButton {
+                side: 28px;
+                icon-side: 16px;
+                icon: @image-url("icons/zoom-out.svg");
+                name: "Zoom out";
+                clicked => {
+                    root.pressed(EditorButton.zoom-out);
+                }
+            }
+
+            TextButton {
+                min-width: 56px;
+                text: root.zoom;
+                name: "Zoom " + root.zoom + ", show at 100%";
+                tip: "Show at 100%";
+                clicked => {
+                    root.pressed(EditorButton.actual-size);
+                }
+            }
+
+            IconButton {
+                side: 28px;
+                icon-side: 16px;
+                icon: @image-url("icons/zoom-in.svg");
+                name: "Zoom in";
+                clicked => {
+                    root.pressed(EditorButton.zoom-in);
+                }
+            }
+
+            TextButton {
+                text: "Fit";
+                name: "Fit to window";
+                tip: "Show the whole image";
+                clicked => {
+                    root.pressed(EditorButton.fit);
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: root.asks-to-close;
+        background: #00000080;
+
+        // Keeps clicks away from what is underneath.
+        TouchArea { }
+
+        Rectangle {
+            width: question.preferred-width;
+            height: question.preferred-height;
+            border-radius: 8px;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Look.divider;
+
+            question := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "Keep your changes?";
+                    font-size: 1.4rem;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: "Your marks have not been copied or saved.";
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    copy-answer := Button {
+                        text: "Copy and close";
+                        primary: true;
+                        clicked => {
+                            root.answered(CloseAnswer.copy-and-close);
+                        }
+                    }
+
+                    Button {
+                        text: "Discard";
+                        clicked => {
+                            root.answered(CloseAnswer.discard);
+                        }
+                    }
+
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.answered(CloseAnswer.cancel);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

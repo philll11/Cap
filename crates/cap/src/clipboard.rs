@@ -5,7 +5,7 @@ use std::{mem::size_of, time::Duration};
 use cap_core::document::Bitmap;
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE},
+        Foundation::{GlobalFree, HANDLE, HWND},
         Graphics::Gdi::{BI_BITFIELDS, BITMAPV5HEADER, LCS_GM_IMAGES},
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
@@ -16,8 +16,6 @@ use windows::{
     core::{Error, Result, w},
 };
 
-use crate::png;
-
 /// Another program can hold the clipboard for a moment, usually because it looks at what was copied last.
 const TRIES: u32 = 12;
 const PAUSE: Duration = Duration::from_millis(25);
@@ -25,19 +23,31 @@ const PAUSE: Duration = Duration::from_millis(25);
 /// "sRGB" as a colour space.
 const LCS_SRGB: u32 = 0x7352_4742;
 
-/// Copies `image`. `scale` is the scale of the monitor it came from.
-pub fn copy(image: &Bitmap, scale: f32) -> Result<()> {
+/// The window that Windows records as the owner of what is copied. It may belong to another thread.
+#[derive(Clone, Copy)]
+pub struct Owner(HWND);
+
+// SAFETY: a window handle is only a number, and the clipboard functions take one from any thread.
+unsafe impl Send for Owner {}
+
+impl Owner {
+    pub fn new(window: HWND) -> Self {
+        Self(window)
+    }
+}
+
+/// Copies `image`. `png` is the same image as a file, and `scale` is the scale of the monitor it came from.
+pub fn copy(owner: Owner, image: &Bitmap, png: &[u8], scale: f32) -> Result<()> {
     // Everything slow happens before the clipboard is open, because no other program can use it in the meantime.
-    let file = png::encode(image, scale);
     let bitmap = device_independent(image, scale);
-    let _open = Open::wait()?;
+    let _open = Open::wait(owner)?;
     // SAFETY: the clipboard is open, and each block is handed over to it.
     unsafe {
         EmptyClipboard()?;
         // Programs take the first format they know. Only PNG carries transparency.
         let format = RegisterClipboardFormatW(w!("PNG"));
         if format != 0 {
-            put(format, &file)?;
+            put(format, png)?;
         }
         put(u32::from(CF_DIBV5.0), &bitmap)
     }
@@ -46,14 +56,14 @@ pub fn copy(image: &Bitmap, scale: f32) -> Result<()> {
 struct Open;
 
 impl Open {
-    fn wait() -> Result<Self> {
+    fn wait(owner: Owner) -> Result<Self> {
         let mut last = Error::empty();
         for attempt in 0..TRIES {
             if attempt > 0 {
                 std::thread::sleep(PAUSE);
             }
             // SAFETY: the clipboard is closed again by `drop`.
-            match unsafe { OpenClipboard(None) } {
+            match unsafe { OpenClipboard(Some(owner.0)) } {
                 Ok(()) => return Ok(Self),
                 Err(e) => last = e,
             }

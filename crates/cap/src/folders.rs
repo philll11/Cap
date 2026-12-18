@@ -1,0 +1,95 @@
+//! Where files go.
+
+use std::{
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
+
+use windows::{
+    Win32::{
+        Foundation::GetLastError,
+        System::{Com::CoTaskMemFree, SystemInformation::GetLocalTime},
+        UI::{
+            Shell::{
+                FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_Screenshots, ILCreateFromPathW, ILFree,
+                KF_FLAG_CREATE, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, ShellExecuteW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    },
+    core::{Error, GUID, HSTRING, Result, w},
+};
+
+use crate::identity;
+use cap_core::filename::Moment;
+
+/// The program's own files.
+#[derive(Clone, Debug)]
+pub struct Folders {
+    pub settings: PathBuf,
+    pub logs: PathBuf,
+}
+
+impl Folders {
+    /// Uses one folder for everything when `data_dir` is given.
+    pub fn new(data_dir: Option<&Path>) -> Result<Self> {
+        let (roaming, local) = match data_dir {
+            Some(folder) => (folder.to_owned(), folder.to_owned()),
+            None => (
+                known(&FOLDERID_RoamingAppData)?.join(identity::FULL_NAME),
+                known(&FOLDERID_LocalAppData)?.join(identity::FULL_NAME),
+            ),
+        };
+        Ok(Self { settings: roaming.join("settings.toml"), logs: local.join("logs") })
+    }
+}
+
+/// The Windows folder for screenshots. The person may have moved it, for example to OneDrive.
+pub fn screenshots() -> Result<PathBuf> {
+    known(&FOLDERID_Screenshots)
+}
+
+fn known(folder: &GUID) -> Result<PathBuf> {
+    // SAFETY: Windows allocates the text, and it is freed once it is copied.
+    unsafe {
+        let path = SHGetKnownFolderPath(folder, KF_FLAG_CREATE, None)?;
+        let copy = std::ffi::OsString::from_wide(path.as_wide()).into();
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(copy)
+    }
+}
+
+/// Opens a folder, a file or a web address in the program that Windows uses for it.
+pub fn open(what: &Path) -> Result<()> {
+    let what = HSTRING::from(what);
+    // SAFETY: the text outlives the call.
+    let result = unsafe { ShellExecuteW(None, w!("open"), &what, None, None, SW_SHOWNORMAL) };
+    // Values above 32 mean success.
+    if result.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread()) }
+}
+
+/// Opens the folder of `file` with the file selected.
+pub fn reveal(file: &Path) -> Result<()> {
+    // SAFETY: the list is freed after the call that reads it.
+    unsafe {
+        let list = ILCreateFromPathW(&HSTRING::from(file));
+        if list.is_null() {
+            return Err(GetLastError().into());
+        }
+        let shown = SHOpenFolderAndSelectItems(list, None, 0);
+        ILFree(Some(list));
+        shown
+    }
+}
+
+/// The name of the folder that a file is in, for messages.
+pub fn folder_name(file: &Path) -> String {
+    file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The local date and time.
+pub fn now() -> Moment {
+    // SAFETY: a plain query.
+    let t = unsafe { GetLocalTime() };
+    Moment { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
+}

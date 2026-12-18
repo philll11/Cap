@@ -1,0 +1,69 @@
+//! Key presses in the program's own windows, and how shortcuts look on screen.
+
+use cap_core::shortcut::{Shortcut, vk};
+use slint::winit_030::winit::{
+    event::KeyEvent,
+    keyboard::{Key, KeyCode, PhysicalKey},
+    platform::scancode::PhysicalKeyExtScancode,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
+
+/// The key of an event together with the modifiers that are held.
+///
+/// It names keys in the same way as the shortcuts that Windows watches, whatever the keyboard layout.
+pub fn pressed(event: &KeyEvent) -> Option<Shortcut> {
+    let scan_code = event.physical_key.to_scancode()?;
+    // SAFETY: a plain query.
+    let key = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK_EX) } as u16;
+    let key = numpad_digit(event).unwrap_or(key);
+    // SAFETY: a plain query. The top bit tells whether the key is down.
+    let is_held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
+    let shortcut = Shortcut { ctrl: is_held(VK_CONTROL), alt: is_held(VK_MENU), shift: is_held(VK_SHIFT), key };
+    (key != 0).then_some(shortcut.normalised())
+}
+
+/// A key on the numeric keypad while Num Lock is on. Its scan code stands for an arrow key or the like.
+fn numpad_digit(event: &KeyEvent) -> Option<u16> {
+    let PhysicalKey::Code(
+        KeyCode::Numpad0
+        | KeyCode::Numpad1
+        | KeyCode::Numpad2
+        | KeyCode::Numpad3
+        | KeyCode::Numpad4
+        | KeyCode::Numpad5
+        | KeyCode::Numpad6
+        | KeyCode::Numpad7
+        | KeyCode::Numpad8
+        | KeyCode::Numpad9,
+    ) = event.physical_key
+    else {
+        return None;
+    };
+    digit(event).map(|digit| vk::NUMPAD_0 + digit as u16)
+}
+
+/// The digit that a key types, on any part of the keyboard.
+pub fn digit(event: &KeyEvent) -> Option<u32> {
+    match &event.logical_key {
+        Key::Character(text) => text.parse().ok().filter(|digit| *digit < 10),
+        _ => None,
+    }
+}
+
+/// The character that a key types on the current keyboard layout.
+fn typed(key: u16) -> Option<String> {
+    // SAFETY: a plain query. The top bit marks a dead key, such as an accent.
+    let code = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_CHAR) } & 0x7FFF_FFFF;
+    char::from_u32(code).filter(|c| !c.is_control() && *c != ' ').map(|c| c.to_uppercase().to_string())
+}
+
+pub fn caps(shortcut: &Shortcut) -> Vec<String> {
+    shortcut.caps(typed)
+}
+
+/// For example `Alt + Print Screen`.
+pub fn label(shortcut: &Shortcut) -> String {
+    caps(shortcut).join(" + ")
+}

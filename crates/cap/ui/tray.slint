@@ -1,0 +1,63 @@
+export component Tray inherits SystemTrayIcon {
+    in property <image> drawn-icon;
+    in property <string> hover-text;
+    // Titles with their shortcut behind a tab, which Windows aligns to the right.
+    in property <string> capture-title;
+    in property <string> window-title;
+    in property <string> screen-title;
+    callback capture();
+    callback capture-window();
+    callback capture-screen();
+    callback open-folder();
+    callback preferences();
+    callback about();
+    callback quit();
+
+    icon: root.drawn-icon;
+    tooltip: root.hover-text;
+
+    clicked => {
+        root.capture();
+    }
+
+    Menu {
+        MenuItem {
+            title: root.capture-title;
+            activated => { root.capture(); }
+        }
+
+        MenuItem {
+            title: root.window-title;
+            activated => { root.capture-window(); }
+        }
+
+        MenuItem {
+            title: root.screen-title;
+            activated => { root.capture-screen(); }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Open screenshots folder";
+            activated => { root.open-folder(); }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Preferences";
+            activated => { root.preferences(); }
+        }
+
+        MenuItem {
+            title: "About Cap";
+            activated => { root.about(); }
+        }
+
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}

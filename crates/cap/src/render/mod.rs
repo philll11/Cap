@@ -331,7 +331,7 @@ fn bitmap(
 }
 
 /// Splits an area into pieces that Direct2D can hold.
-fn parts(area: &PxRect) -> impl Iterator<Item = PxRect> + use<> {
+pub fn parts(area: &PxRect) -> impl Iterator<Item = PxRect> + use<> {
     let area = *area;
     let starts = |low: i32, high: i32| (low..high).step_by(MOST_SIDE as usize);
     starts(area.top, area.bottom).flat_map(move |top| {

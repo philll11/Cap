@@ -1,0 +1,102 @@
+import { Button, Palette } from "std-widgets.slint";
+
+// A short message in the corner of the screen. It never takes the focus.
+export component Card inherits Window {
+    in property <string> message;
+    in property <bool> is-error;
+    in property <image> picture;
+    in property <bool> has-picture;
+    // Without a label there is no button.
+    in property <string> action;
+    in property <length> text-size: 14px;
+    callback act();
+    callback dismiss();
+
+    title: "Cap";
+    no-frame: true;
+    always-on-top: true;
+    default-font-size: root.text-size;
+    width: 380px;
+    height: 88px;
+    background: Palette.background;
+
+    Timer {
+        interval: root.is-error ? 10s : 5s;
+        running: !touch.has-hover;
+        triggered => { root.dismiss(); }
+    }
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 8px;
+    }
+
+    // Holds everything, so that the pointer on a button still counts as on the card.
+    touch := TouchArea {
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+
+            if root.has-picture: Rectangle {
+                width: 96px;
+                border-radius: 4px;
+                background: Palette.alternate-background;
+                clip: true;
+
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.picture;
+                    image-fit: contain;
+                }
+            }
+
+            Text {
+                text: root.message;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                accessible-live-region: polite;
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                action-button := Button {
+                    visible: root.action != "";
+                    width: root.action != "" ? self.preferred-width : 0px;
+                    text: root.action;
+                    clicked => { root.act(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: start;
+
+                close := TouchArea {
+                    width: 24px;
+                    height: 24px;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: "Close";
+                    accessible-action-default => { self.clicked(); }
+                    clicked => { root.dismiss(); }
+
+                    Rectangle {
+                        border-radius: 4px;
+                        background: close.has-hover ? Palette.alternate-background : transparent;
+                    }
+
+                    Path {
+                        width: 10px;
+                        height: 10px;
+                        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+                        stroke: Palette.foreground;
+                        stroke-width: 1.2px;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! Copies the screen once, together with where every window was. Everything else works on that copy.
 
-use std::{ffi::c_void, mem::size_of};
+use std::{ffi::c_void, mem::size_of, sync::Arc};
 
 use cap_core::{
     document::Bitmap,
@@ -23,8 +23,9 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
                 EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-                GetLayeredWindowAttributes, GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA, WS_CAPTION,
-                WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_THICKFRAME,
+                GetLayeredWindowAttributes, GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
+                SetForegroundWindow, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_THICKFRAME,
             },
         },
     },
@@ -95,6 +96,15 @@ impl Drop for Shot {
 // SAFETY: the pixels are written before the value is handed out, and only read afterwards.
 unsafe impl Send for Shot {}
 
+/// An image that was cut out of the screen.
+pub struct Picture {
+    pub image: Arc<Bitmap>,
+    /// The scale of the monitor it came from.
+    pub scale: f32,
+    /// Where it was on the desktop.
+    pub area: PxRect,
+}
+
 /// The screen at one moment.
 pub struct Frozen {
     pub desktop: Desktop,
@@ -109,8 +119,7 @@ pub struct Frozen {
 impl Frozen {
     pub fn take() -> Result<Self> {
         // The focused window comes first: it is what the person was looking at when they pressed the key.
-        // SAFETY: a plain query.
-        let focused = visible_area(unsafe { GetForegroundWindow() });
+        let focused = focused_window();
         let windows = windows();
         let desktop = Desktop::new(monitors()).ok_or_else(|| Error::from(ERROR_CAN_NOT_COMPLETE))?;
         let shots = std::thread::scope(|scope| {
@@ -121,8 +130,19 @@ impl Frozen {
         Ok(Self { desktop, shots, windows, focused, pointer: pointer() })
     }
 
-    /// Cuts out what was chosen. Returns the image and the scale of the monitor it came from.
-    pub fn cut(&self, choice: &Choice) -> (Bitmap, f32) {
+    /// The focused window, or the monitor with the pointer when no window has the focus.
+    pub fn focused_choice(&self) -> Choice {
+        let window = self.focused.and_then(|w| Some(WindowArea { bounds: self.desktop.visible_part(&w.bounds)?, ..w }));
+        window.map_or_else(|| self.screen_choice(), Choice::Window)
+    }
+
+    /// The monitor with the pointer.
+    pub fn screen_choice(&self) -> Choice {
+        Choice::Screen(self.desktop.monitor_at(self.pointer))
+    }
+
+    /// Cuts out what was chosen.
+    pub fn cut(&self, choice: &Choice) -> Picture {
         let area = match choice {
             Choice::Region(area) => *area,
             Choice::Window(window) => window.bounds,
@@ -135,13 +155,13 @@ impl Frozen {
         {
             round_corners(&mut pixels, area.width() as usize, CORNER_RADIUS * scale);
         }
-        (image(&area, pixels), scale)
+        Picture { image: Arc::new(image(&area, pixels)), scale, area }
     }
 
     /// All monitors in one image. Space outside them stays transparent.
-    pub fn everything(&self) -> (Bitmap, f32) {
+    pub fn everything(&self) -> Picture {
         let area = self.desktop.bounds();
-        (image(&area, self.pixels_of(&area)), self.desktop.scale_for(&area))
+        Picture { image: Arc::new(image(&area, self.pixels_of(&area))), scale: self.desktop.scale_for(&area), area }
     }
 
     fn pixels_of(&self, area: &PxRect) -> Vec<u8> {
@@ -236,6 +256,38 @@ fn windows() -> Vec<WindowArea> {
     list
 }
 
+/// The window that the person works in.
+fn focused_window() -> Option<WindowArea> {
+    // SAFETY: a plain query.
+    let window = unsafe { GetForegroundWindow() };
+    // The taskbar and the tray get the focus when they are clicked, but nobody means to capture them.
+    if is_of_class(window, &TASKBAR) { None } else { visible_area(window) }
+}
+
+/// Gives the focus back to the window that had it before the person clicked in the tray.
+pub fn leave_taskbar() {
+    let ordinary = |window: &WindowArea| {
+        // SAFETY: a plain query.
+        let style = unsafe { GetWindowLongW(HWND(window.id as *mut c_void), GWL_EXSTYLE) } as u32;
+        style & (WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0) == 0
+    };
+    if let Some(window) = windows().into_iter().find(ordinary) {
+        // SAFETY: a plain call. Windows refuses it when another program was used in the meantime.
+        let _ = unsafe { SetForegroundWindow(HWND(window.id as *mut c_void)) };
+    }
+}
+
+const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
+const TASKBAR: [&str; 4] =
+    ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"];
+
+fn is_of_class(window: HWND, names: &[&str]) -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: a plain query. It returns 0 for a window that was closed in the meantime.
+    let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+    names.iter().any(|name| name.encode_utf16().eq(class[..length].iter().copied()))
+}
+
 /// The part of a window that a person sees, without the invisible borders around it.
 fn visible_area(window: HWND) -> Option<WindowArea> {
     if window.is_invalid() {
@@ -261,9 +313,7 @@ fn visible_area(window: HWND) -> Option<WindowArea> {
             }
         }
         // The desktop is a window too, and it covers every monitor.
-        let mut name = [0u16; 16];
-        let length = GetClassNameW(window, &mut name) as usize;
-        if ["Progman", "WorkerW"].iter().any(|desktop| desktop.encode_utf16().eq(name[..length].iter().copied())) {
+        if is_of_class(window, &DESKTOP) {
             return None;
         }
         let mut bounds = RECT::default();
