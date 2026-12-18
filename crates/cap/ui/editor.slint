@@ -683,6 +683,8 @@ export component EditorWindow inherits Window {
             }
 
             area := TouchArea {
+                // This also cancels a press that is still held, whose release could take the keyboard from the question.
+                enabled: !root.asks-to-close;
                 property <[MouseCursor]> shapes: [
                     MouseCursor.default,
                     MouseCursor.crosshair,

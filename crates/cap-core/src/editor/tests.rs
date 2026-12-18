@@ -697,6 +697,11 @@ fn an_image_that_looks_the_same_counts_as_saved() {
     assert!(e.is_saved(), "a number that was deleted again");
     e.set_tool(Tool::Crop, M, T0);
     drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    assert!(!e.is_saved(), "a crop frame");
+    e.escape(T0);
+    assert!(e.is_saved(), "a crop frame that was taken back");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
     e.apply_crop(M, T0);
     assert!(!e.is_saved(), "a crop");
     e.resize_to_width(50, T0);
@@ -924,6 +929,26 @@ fn copies_stay_on_the_image() {
     click(&mut e, 1000.0, 800.0);
     e.duplicate(M, T0);
     assert_eq!(numbers(&e), [(1000.0, 1), (988.0, 2)], "the copy does not hide the original");
+}
+
+#[test]
+fn copies_stay_on_a_small_image() {
+    for (width, height) in [(200, 4), (5, 200), (30, 30)] {
+        let (right, bottom) = (width as f32, height as f32);
+        for start in [0.0, 0.3, 0.6] {
+            let mut e = editor_of(width, height, Tool::Obfuscate, 2.5);
+            let along = |share: f32| at(right * share, bottom * share, 0.01);
+            e.pressed(along(start), M, T0);
+            e.moved(along(start + 0.3), M);
+            e.released(along(start + 0.3), M, T0);
+            e.set_tool(Tool::Select, M, T0);
+            e.pressed(along(start + 0.1), M, T0);
+            e.released(along(start + 0.1), M, T0);
+            e.duplicate(M, T0);
+            let [_, copy] = &e.document().marks[..] else { panic!("no copy on {width} x {height} from {start}") };
+            assert!(copy.painted_bounds(2.5, M).overlaps(&image(&e)), "{width} x {height} from {start}: {copy:?}");
+        }
+    }
 }
 
 #[test]
