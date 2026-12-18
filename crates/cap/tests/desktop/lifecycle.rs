@@ -79,7 +79,7 @@ fn damaged_settings_are_set_aside() {
     // The shortcuts in the file still work, or `start` would have waited in vain.
     let kept = fs::read_to_string(cap.folder().join("settings.damaged.toml")).expect("the old file is there");
     assert!(kept.contains("styles = 5"), "{kept}");
-    until("the icon next to the clock", || cap.has_icon().then_some(()));
+    until("the icon next to the clock", || cap.icon());
     cap.wait_until_it_says("Some settings could not be read. The old file was kept as settings.damaged.toml.");
 }
 

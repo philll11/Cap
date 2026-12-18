@@ -953,7 +953,14 @@ fn leave_tray(action: Action, clicked: Instant) {
     }
     capture::leave_taskbar();
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
-    Timer::single_shot(pause, move || with(|app| app.capture(action)));
+    Timer::single_shot(pause, move || {
+        with(|app| {
+            // Only a second press of the shortcut takes the whole screen. A double click on the icon means one click.
+            if !overlay::is_open() {
+                app.capture(action);
+            }
+        });
+    });
 }
 
 #[cfg(test)]

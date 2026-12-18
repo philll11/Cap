@@ -48,8 +48,8 @@ use windows::{
                 FindWindowW, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
-                WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SETTEXT,
-                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_PAINT,
+                WM_QUERYENDSESSION, WM_SETTEXT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         },
     },
@@ -465,21 +465,30 @@ impl Cap {
         unsafe { SendMessageW(self.host(), WM_QUERYENDSESSION, None, None).0 != 0 }
     }
 
-    /// Whether the program has made its icon next to the clock.
-    pub fn has_icon(&self) -> bool {
+    /// The window behind the icon next to the clock, once the program has made the icon.
+    pub fn icon(&self) -> Option<HWND> {
         let mut last = None;
         loop {
             let mut owner = 0;
             // SAFETY: plain queries, and `owner` outlives the call.
             unsafe {
-                let Ok(next) = FindWindowExW(None, last, w!("SlintSystemTrayWindow"), None) else { return false };
+                let next = FindWindowExW(None, last, w!("SlintSystemTrayWindow"), None).ok()?;
                 GetWindowThreadProcessId(next, Some(&mut owner));
                 last = Some(next);
             }
             if owner == self.process.id() {
-                return true;
+                return last;
             }
         }
+    }
+
+    /// Clicks the icon, with the message that the taskbar sends to Slint. The icon itself can be in the hidden list.
+    pub fn click_icon(&self) {
+        const FROM_TASKBAR: u32 = WM_APP + 1;
+        const ICON: WPARAM = WPARAM(1);
+        let window = until("the icon next to the clock", || self.icon());
+        // SAFETY: the message has no pointers.
+        unsafe { PostMessageW(Some(window), FROM_TASKBAR, ICON, LPARAM(WM_LBUTTONUP as isize)) }.expect("click");
     }
 
     pub fn is_frozen(&self) -> bool {
