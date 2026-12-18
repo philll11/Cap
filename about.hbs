@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Cap: third-party notices</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 "Segoe UI", sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; }
+pre { white-space: pre-wrap; font: 13px/1.5 Consolas, monospace; border: 1px solid #8884; border-radius: 6px; padding: 16px; }
+h2 { margin-top: 48px; }
+</style>
+</head>
+<body>
+<h1>Third-party notices</h1>
+<p>Cap is free software under the MIT licence. It contains the work of others, under the licences below.</p>
+<ul>
+<li><a href="#icons">Fluent UI System Icons</a> (MIT)</li>
+<li><a href="#slint">Slint</a> (Royalty-free licence 2.0)</li>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+
+<h2 id="icons">Fluent UI System Icons</h2>
+<p>The icons in the windows of Cap, from <a href="https://github.com/microsoft/fluentui-system-icons">github.com/microsoft/fluentui-system-icons</a>.</p>
+<pre>MIT License
+
+Copyright (c) 2020 Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+
+<h2 id="slint">Slint</h2>
+<p>The windows of Cap are made with <a href="https://slint.dev">Slint</a> by SixtyFPS GmbH, under the
+<a href="https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md">Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0</a>.</p>
+
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

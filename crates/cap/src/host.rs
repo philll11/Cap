@@ -10,11 +10,13 @@ use windows::{
             RemoteDesktop::{
                 NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
             },
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, MSGFLT_ALLOW, RegisterClassW,
-            RegisterWindowMessageW, SetForegroundWindow, WM_HOTKEY, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            RegisterWindowMessageW, SetForegroundWindow, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION,
+            WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
+            WTS_SESSION_UNLOCK,
         },
     },
     core::{HSTRING, Result, w},
@@ -32,6 +34,8 @@ pub enum Event {
     TaskbarCreated,
     Locked,
     Unlocked,
+    /// The person signs out, or an installer replaces the program. It has to stop right away.
+    SessionEnds,
 }
 
 /// Numbers that Windows gives to the two messages that have no fixed number.
@@ -43,6 +47,7 @@ struct Messages {
 
 thread_local! {
     static HANDLER: Cell<Option<fn(Event)>> = const { Cell::new(None) };
+    static MAY_END: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
     static MESSAGES: Cell<Messages> = const { Cell::new(Messages { command: 0, taskbar_created: 0 }) };
 }
 
@@ -55,7 +60,9 @@ impl Host {
     ///
     /// It is an ordinary window that is never shown, because Windows does not tell message-only windows that
     /// Explorer started again.
-    pub fn new(name: &str, handler: fn(Event)) -> Result<Self> {
+    ///
+    /// `may_end` tells whether the program can stop without losing work.
+    pub fn new(name: &str, handler: fn(Event), may_end: fn() -> bool) -> Result<Self> {
         let name = HSTRING::from(name);
         // SAFETY: the texts outlive the calls, and the procedure lives as long as the program.
         unsafe {
@@ -64,6 +71,7 @@ impl Host {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             };
             HANDLER.set(Some(handler));
+            MAY_END.set(Some(may_end));
             MESSAGES.set(messages);
             let instance = GetModuleHandleW(None)?;
             RegisterClassW(&WNDCLASSW {
@@ -105,7 +113,24 @@ impl Drop for Host {
     }
 }
 
+/// Answers whether the session can end. If not, Windows shows the reason and lets the person choose.
+fn may_end(window: HWND) -> bool {
+    let may_end = MAY_END.get().is_none_or(|may_end| may_end());
+    // SAFETY: plain calls for a window of this thread.
+    let _ = unsafe {
+        if may_end {
+            ShutdownBlockReasonDestroy(window)
+        } else {
+            ShutdownBlockReasonCreate(window, w!("A screenshot has marks that are not copied or saved."))
+        }
+    };
+    may_end
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_QUERYENDSESSION {
+        return LRESULT(isize::from(may_end(window)));
+    }
     let messages = MESSAGES.get();
     let event = match message {
         WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
@@ -114,6 +139,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             WTS_SESSION_UNLOCK => Some(Event::Unlocked),
             _ => None,
         },
+        WM_ENDSESSION if wparam.0 != 0 => Some(Event::SessionEnds),
         m if m == messages.command && m != 0 => Command::from_number(wparam.0).map(Event::Command),
         m if m == messages.taskbar_created && m != 0 => Some(Event::TaskbarCreated),
         _ => None,

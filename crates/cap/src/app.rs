@@ -15,6 +15,10 @@ use cap_core::{
     shortcut::{Shortcut, vk},
 };
 use slint::Timer;
+use windows::{
+    Win32::System::Recovery::{RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart},
+    core::w,
+};
 
 use crate::{
     KeyOwner, Tray, autostart,
@@ -102,10 +106,22 @@ pub fn run(launch: &Launch, instance: &str) -> Result<(), Box<dyn std::error::Er
     let app = Rc::new(App::new(folders, instance)?);
     APP.set(Some(app.clone()));
     app.start(launch);
+    if launch.data_dir.is_none() {
+        start_again_after_an_upgrade();
+    }
     let result = slint::run_event_loop_until_quit();
     app.notices.hide();
     APP.set(None);
     Ok(result?)
+}
+
+/// Asks Windows to start the program again when an installer stopped it to replace it.
+fn start_again_after_an_upgrade() {
+    let flags = RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT;
+    // SAFETY: a plain call with a fixed text.
+    if let Err(error) = unsafe { RegisterApplicationRestart(w!("--autostart"), flags) } {
+        tracing::warn!(%error, "the program will not start again after an upgrade");
+    }
 }
 
 impl App {
@@ -122,11 +138,8 @@ impl App {
                 (settings, false, Some(text.to_owned()))
             }
         };
-        let host = Host::new(instance, |event| {
-            if let Some(app) = app() {
-                app.handle(event);
-            }
-        })?;
+        let handle = |event| with(|app| app.handle(event));
+        let host = Host::new(instance, handle, || app().is_none_or(|app| app.may_end()))?;
         let app = Self {
             settings: RefCell::new(settings),
             keeps_settings,
@@ -249,6 +262,9 @@ impl App {
             // Nobody can see what they choose on the lock screen.
             Event::Locked => overlay::cancel(),
             Event::Unlocked => self.retry_shortcuts(),
+            Event::SessionEnds => {
+                let _ = slint::quit_event_loop();
+            }
         }
     }
 
@@ -577,6 +593,11 @@ impl App {
         } else if let Some(editor) = editors.iter().find(|e| e.can_close()).or(editors.first()) {
             editor.request_close();
         }
+    }
+
+    /// Whether the program can stop right away without losing marks.
+    fn may_end(&self) -> bool {
+        self.editors.borrow().iter().all(|editor| editor.can_close())
     }
 
     /// Takes back Quit, because the person wants to keep an editor.

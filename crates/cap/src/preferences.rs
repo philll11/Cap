@@ -400,9 +400,9 @@ pub fn explain(trouble: Trouble, shortcut: &Shortcut) -> String {
 /// The title above the first action of each group.
 fn heading(action: Action) -> (&'static str, &'static str) {
     match action {
-        Action::Capture => ("Capture", "Works in every app"),
+        Action::Capture => ("Capture", "Work in every app"),
         Action::Tool(Tool::Select) => ("Tools", "Work while the editor is open"),
-        Action::Undo => ("Editor", "Works while the editor is open"),
+        Action::CopyAndClose => ("Editor", "Work while the editor is open"),
         _ => ("", ""),
     }
 }
