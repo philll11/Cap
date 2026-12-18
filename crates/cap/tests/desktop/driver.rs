@@ -49,7 +49,7 @@ use windows::{
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
                 WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SETTEXT,
-                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -218,8 +218,14 @@ impl Found {
 
     /// Clicks on the control that a screen reader would call `name`.
     pub fn click_on(&self, name: &str) {
-        let area = until(name, || self.control(name).filter(|area| area.right > area.left));
-        click(((area.left + area.right) / 2, (area.top + area.bottom) / 2));
+        // On a small screen, a message in the corner can cover the control until it goes away.
+        let place = until(name, || {
+            let area = self.control(name).filter(|area| area.right > area.left)?;
+            let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+            // SAFETY: a plain query.
+            (unsafe { WindowFromPoint(POINT { x, y }) } == self.handle).then_some((x, y))
+        });
+        click(place);
     }
 
     /// Where the control with this name is on the screen.
