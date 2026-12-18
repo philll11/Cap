@@ -81,7 +81,8 @@ export component IconButton {
             background: area.pressed ? Look.pressed : area.has-hover && root.enabled ? Look.hover : root.active ? Look.selected : transparent;
         }
 
-        if root.active: ChosenBar {
+        // The line that shows the keyboard takes its place.
+        if root.active && !root.shows-focus: ChosenBar {
             y: parent.height - self.height - 1px;
         }
 

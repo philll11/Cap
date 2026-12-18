@@ -95,7 +95,12 @@ component SwatchButton {
             }
         }
 
-        if root.shows-focus: FocusRing { }
+        if root.shows-focus: FocusRing {
+            x: -2px;
+            y: -2px;
+            width: parent.width + 4px;
+            height: parent.height + 4px;
+        }
     }
 }
 
@@ -121,7 +126,7 @@ component SizeButton {
         background: area.has-hover && !root.active ? Look.hover : root.active ? Look.selected : transparent;
     }
 
-    if root.active: ChosenBar {
+    if root.active && !root.shows-focus: ChosenBar {
         y: parent.height - self.height;
     }
 
