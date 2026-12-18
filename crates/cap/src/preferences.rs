@@ -22,7 +22,7 @@ use slint::{
 use crate::{
     PreferencesWindow as Ui, ShortcutRow,
     app::{App, app},
-    autostart, dialogs, folders,
+    autostart, dialogs,
     hotkeys::Trouble,
     keys, windowing,
 };
@@ -126,10 +126,13 @@ impl Preferences {
         });
         on!(on_choose_folder, |window, app| {
             window.general_error(false, "");
-            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, folder| {
-                if let Some(folder) = folder {
-                    app.change_settings(|s| s.folder = Some(folder));
+            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, chosen| {
+                if let Ok(Some(folder)) = &chosen {
+                    app.change_settings(|s| s.folder = Some(folder.clone()));
                     app.refresh_windows();
+                }
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(chosen.is_err(), dialogs::FAILED);
                 }
             });
         });
@@ -137,10 +140,12 @@ impl Preferences {
             window.general_error(false, "");
             app.change_settings(|s| s.folder = None);
         });
-        on!(on_open_folder, |window, app| {
-            let folder = app.screenshots_folder();
-            let failed = std::fs::create_dir_all(&folder).is_err() || folders::open(&folder).is_err();
-            window.general_error(failed, "The folder could not be opened.");
+        on!(on_open_folder, |_window, app| {
+            app.open_folder(|app, opened| {
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(!opened, "The folder could not be opened.");
+                }
+            });
         });
         on!(on_give_back, |window, app| {
             let failed = app.give_print_screen_back().is_err();

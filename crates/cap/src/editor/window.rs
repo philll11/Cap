@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     CloseAnswer, EditorButton, EditorCursor, EditorWindow as Ui, PointerStep, Swatch,
-    app::{App, Capture, app, later},
+    app::{App, Capture, Outcome, app, later},
     clipboard, dialogs, folders, keys, png,
     render::MarkText,
     saving::{SavedFile, reason},
@@ -726,19 +726,13 @@ impl EditorWindow {
 
     fn copy(&self, then_close: bool) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        let (job, owner) = (self.begin_job(), app.clipboard_owner());
+        let (job, owner, capture) = (self.begin_job(), app.clipboard_owner(), self.capture.picture.clone());
         if then_close {
             self.leave();
         }
         app.copy_in_background(
-            move || clipboard::copy(owner, &image, &png::encode(&image, scale), scale).map_err(|e| e.to_string()),
-            move |app, copied| {
-                if let Err(error) = &copied {
-                    tracing::warn!(%error, "cannot copy");
-                }
-                let copied = copied.map(|()| Message::plain("Copied to the clipboard"));
-                job.end(app, copied.map_err(|_| "Another app is using the clipboard. Try again.".to_owned()));
-            },
+            move || clipboard::copy(owner, &capture, &image, &png::encode(&image, scale), scale),
+            move |app, copied| job.end(app, &Outcome { copied: Some(copied), saved: None }),
         );
     }
 
@@ -752,26 +746,47 @@ impl EditorWindow {
         let Some(app) = app() else { return };
         let id = self.id;
         let suggested = self.capture.file.path().unwrap_or_else(|| app.new_file());
-        dialogs::save_as(windowing::handle(self.ui.window()), suggested, move |app, path| {
-            if let (Some(window), Some(path)) = (app.editor(id), path) {
-                window.write(move |file, png| file.save_as(path, png));
+        dialogs::save_as(windowing::handle(self.ui.window()), suggested, move |app, chosen| {
+            let Some(window) = app.editor(id) else { return };
+            match chosen {
+                Ok(Some(path)) => window.write(move |file, png| file.save_as(path, png)),
+                Ok(None) => {}
+                Err(_) => window.tell(Message::error(dialogs::FAILED)),
             }
         });
     }
 
+    /// Writes the file, and then puts the same picture on the clipboard if an older version of it is still there.
+    /// Otherwise a paste would show what the marks hide.
     fn write(&self, write: impl FnOnce(&SavedFile, &[u8]) -> std::io::Result<PathBuf> + Send + 'static) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        let (job, file) = (self.begin_job(), self.capture.file.clone());
+        let (job, owner, capture) = (self.begin_job(), app.clipboard_owner(), self.capture.clone());
         app.save_in_background(
-            move || write(&file, &png::encode(&image, scale)).map_err(|e| reason(&e)),
-            move |app, written| {
-                let saved = written.map(|path| {
-                    let text = format!("Saved to {}", folders::folder_name(&path));
-                    Message { file: Some(path), ..Message::plain(text) }
-                });
-                job.end(app, saved.map_err(|error| format!("The screenshot could not be saved. {error}")));
+            move || {
+                let png = png::encode(&image, scale);
+                let saved = write(&capture.file, &png).map_err(|e| reason(&e));
+                (saved, move || clipboard::update(owner, &capture.picture, &image, &png, scale))
+            },
+            move |app, (saved, update)| {
+                // A copy or save that started later takes care of the clipboard itself.
+                if saved.is_ok() && job.is_last(app) && app.settings().after_capture.copy {
+                    app.copy_in_background(update, move |app, copied| {
+                        job.end(app, &Outcome { copied, saved: Some(saved) });
+                    });
+                } else {
+                    job.end(app, &Outcome { copied: None, saved: Some(saved) });
+                }
             },
         );
+    }
+
+    /// Tells how copying and saving the new capture went. That came before every job of this window.
+    pub fn delivered(&self, outcome: &Outcome) {
+        // A job that started in the meantime decides by itself whether the picture is safe.
+        if outcome.went_nowhere() && self.started_jobs.get() == 0 {
+            self.failed.set(Some(0));
+        }
+        self.tell(outcome.message());
     }
 
     /// Counts the marks as saved from now on. `failed_to` takes that back.
@@ -782,25 +797,31 @@ impl EditorWindow {
         Job { editor: self.id, number: self.started_jobs.get() }
     }
 
-    fn job_ended(&self, number: u32, result: Result<Message, String>) {
+    fn job_ended(&self, number: u32, outcome: &Outcome) {
         self.running_jobs.set(self.running_jobs.get() - 1);
-        match result {
-            Err(text) => self.failed_to(&text),
-            // Another one failed in the meantime, and its message matters more.
-            Ok(_) if self.failed.get().is_some_and(|last| number <= last) => {}
-            Ok(message) => {
-                self.failed.set(None);
-                self.tell(message);
+        let message = outcome.message();
+        if outcome.went_nowhere() {
+            self.failed_to(message);
+        } else if self.failed.get().is_none_or(|last| number > last) {
+            self.failed.set(None);
+            // Nobody sees the bottom bar of a hidden window, and the clipboard may still show what the marks hide.
+            if message.is_error
+                && self.is_leaving.get()
+                && let Some(app) = app()
+            {
+                app.complain(&message.text);
             }
+            self.tell(message);
         }
+        // Otherwise another one failed in the meantime, and its message matters more.
         if self.is_leaving.get() && self.running_jobs.get() == 0 {
             self.close();
         }
     }
 
-    fn failed_to(&self, text: &str) {
+    fn failed_to(&self, message: Message) {
         self.failed.set(Some(self.started_jobs.get()));
-        self.tell(Message::error(text));
+        self.tell(message);
         if self.is_leaving.take() {
             let _ = self.ui.show();
             self.bring_to_front();
@@ -821,7 +842,7 @@ impl EditorWindow {
 
     // Closing
 
-    /// Closes the window, or asks first when marks would be lost.
+    /// Closes the window, or asks first when the picture would be lost.
     pub fn request_close(&self) {
         if self.is_leaving.get() {
             return;
@@ -834,7 +855,7 @@ impl EditorWindow {
         }
     }
 
-    /// Whether the marks are copied or saved, or are about to be.
+    /// Whether the picture is copied or saved with its marks, or is about to be.
     pub fn is_safe(&self) -> bool {
         self.editor.borrow().is_saved() && self.failed.get().is_none()
     }
@@ -852,7 +873,7 @@ impl EditorWindow {
         self.is_leaving.get()
     }
 
-    /// Whether the window can close right now without losing marks.
+    /// Whether the window can close right now without losing the picture.
     pub fn can_close(&self) -> bool {
         self.is_safe() && self.running_jobs.get() == 0
     }
@@ -895,11 +916,16 @@ struct Job {
 }
 
 impl Job {
-    fn end(self, app: &App, result: Result<Message, String>) {
-        match (app.editor(self.editor), result) {
-            (Some(window), result) => window.job_ended(self.number, result),
-            (None, Err(text)) => app.complain(&text),
-            (None, Ok(_)) => {}
+    /// Whether no other one of the same window has started since.
+    fn is_last(&self, app: &App) -> bool {
+        app.editor(self.editor).is_some_and(|window| window.started_jobs.get() == self.number)
+    }
+
+    fn end(self, app: &App, outcome: &Outcome) {
+        match app.editor(self.editor) {
+            Some(window) => window.job_ended(self.number, outcome),
+            None if outcome.went_nowhere() => app.complain(&outcome.message().text),
+            None => {}
         }
     }
 }

@@ -12,7 +12,8 @@ use windows::{
         UI::{
             Shell::{
                 FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_Screenshots, ILCreateFromPathW, ILFree,
-                KF_FLAG_CREATE, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, ShellExecuteW,
+                KF_FLAG_CREATE, KF_FLAG_DONT_VERIFY, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
+                SHOpenFolderAndSelectItems, ShellExecuteW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -36,8 +37,8 @@ impl Folders {
         let (roaming, local) = match data_dir {
             Some(folder) => (folder.to_owned(), folder.to_owned()),
             None => (
-                known(&FOLDERID_RoamingAppData)?.join(identity::FULL_NAME),
-                known(&FOLDERID_LocalAppData)?.join(identity::FULL_NAME),
+                known(&FOLDERID_RoamingAppData, KF_FLAG_CREATE)?.join(identity::FULL_NAME),
+                known(&FOLDERID_LocalAppData, KF_FLAG_CREATE)?.join(identity::FULL_NAME),
             ),
         };
         Ok(Self { settings: roaming.join("settings.toml"), logs: local.join("logs") })
@@ -45,14 +46,17 @@ impl Folders {
 }
 
 /// The Windows folder for screenshots. The person may have moved it, for example to OneDrive.
-pub fn screenshots() -> Result<PathBuf> {
-    known(&FOLDERID_Screenshots)
+///
+/// It may not exist yet, or be out of reach. Looking at it could hold up the windows, so that is left to saving.
+pub fn screenshots() -> PathBuf {
+    known(&FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY)
+        .unwrap_or_else(|_| std::env::home_dir().unwrap_or_default().join(r"Pictures\Screenshots"))
 }
 
-fn known(folder: &GUID) -> Result<PathBuf> {
+fn known(folder: &GUID, flag: KNOWN_FOLDER_FLAG) -> Result<PathBuf> {
     // SAFETY: Windows allocates the text, and it is freed once it is copied.
     unsafe {
-        let path = SHGetKnownFolderPath(folder, KF_FLAG_CREATE, None)?;
+        let path = SHGetKnownFolderPath(folder, flag, None)?;
         let copy = std::ffi::OsString::from_wide(path.as_wide()).into();
         CoTaskMemFree(Some(path.0.cast()));
         Ok(copy)

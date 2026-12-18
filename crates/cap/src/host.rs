@@ -137,7 +137,7 @@ fn may_end(window: HWND) -> bool {
         if may_end {
             ShutdownBlockReasonDestroy(window)
         } else {
-            ShutdownBlockReasonCreate(window, w!("A screenshot has marks that are not copied or saved."))
+            ShutdownBlockReasonCreate(window, w!("A screenshot has not been copied or saved."))
         }
     };
     may_end

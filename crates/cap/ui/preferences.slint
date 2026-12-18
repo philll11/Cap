@@ -238,6 +238,17 @@ export component PreferencesWindow inherits Window {
                         }
                     }
 
+                    HorizontalLayout {
+                        // Under the text of the switch.
+                        padding-left: 30px;
+
+                        Text {
+                            text: "The file shows the screen as it was captured. Save in the editor puts your marks in it.";
+                            wrap: TextWrap.word-wrap;
+                            color: Look.secondary;
+                        }
+                    }
+
                     if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
                         text: "Choose at least one, or a capture goes nowhere.";
                         color: Look.error;

@@ -74,6 +74,63 @@ fn esc_leaves_everything_as_it_was() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn a_window_that_comes_to_the_front_keeps_the_keyboard() {
+    let _turn = desktop();
+    let _board = Board::open();
+    let cap = Cap::start("front", "");
+    cap.freeze();
+    assert!(cap.start_again("--preferences"));
+    let preferences = cap.window("Preferences");
+    // The answer comes after everything that the change of the focus sets off.
+    cap.lets_the_session_end();
+    // Right after the key press, the frozen screen does not go away by itself when it loses the keyboard.
+    if cap.is_frozen() {
+        press(&[ESC]);
+    }
+    until("the screen is free again", || (!cap.is_frozen()).then_some(()));
+    until("the new window has the keyboard", || preferences.has_focus().then_some(()));
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_keyboard_goes_back_after_a_capture_without_an_editor() {
+    let _turn = desktop();
+    // Windows itself would give the keyboard to the window on top.
+    let on_top = Board::open();
+    on_top.keep_on_top_at((700, 60));
+    let board = Board::open();
+    let cap = Cap::start("back", COPY_ONLY);
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(99, 79));
+    copied_after(before);
+    until("the keyboard goes back", || board.has_focus().then_some(()));
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_picture_that_could_not_be_copied_is_not_thrown_away() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("held", "");
+    let held = HeldClipboard::take();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let editor = cap.editor();
+    until("the copy fails", || (!cap.lets_the_session_end()).then_some(()));
+    press(&[CTRL, u16::from(b'W')]);
+    until("the question", || editor.control("Discard"));
+    drop(held);
+    let before = copies();
+    // The first answer, which the toolbar has a button for as well.
+    press(&[ENTER]);
+    let copied = copied_after(before);
+    assert!(Board::is_in(&copied, 0, 0), "the picture is not what was on the screen");
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn a_saved_picture_is_the_copied_picture() {
     let _turn = desktop();
     let board = Board::open();
@@ -82,8 +139,7 @@ fn a_saved_picture_is_the_copied_picture() {
     cap.freeze();
     drag(board.at(0, 0), board.at(99, 79));
     let copied = copied_after(before);
-    let file = until("a file", || cap.shots().into_iter().find(|file| file.extension().is_some_and(|e| e == "png")));
-    let saved = decode(&fs::read(file).expect("read the file"));
+    let saved = decode(&fs::read(cap.saved_file()).expect("read the file"));
     assert!(copied.pixels() == saved.pixels(), "the file and the clipboard differ");
 }
 

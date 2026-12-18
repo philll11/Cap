@@ -26,7 +26,8 @@ use windows::{
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             DataExchange::{
-                CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+                RegisterClipboardFormatW,
             },
             LibraryLoader::GetModuleHandleW,
             Memory::{GlobalLock, GlobalSize, GlobalUnlock},
@@ -732,4 +733,52 @@ pub fn wait_for_keys(name: &str) {
         };
         (focused == *name).then_some(())
     });
+}
+
+/// Empties the clipboard, as another program does before it copies something.
+pub fn empty_the_clipboard() {
+    let _open = HeldClipboard::take();
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard().expect("empty the clipboard") };
+}
+
+/// Keeps the clipboard from every other program, until it is dropped.
+pub struct HeldClipboard;
+
+impl HeldClipboard {
+    pub fn take() -> Self {
+        // SAFETY: a plain call. Dropping the value closes the clipboard.
+        until("the clipboard", || unsafe { OpenClipboard(None) }.ok());
+        Self
+    }
+}
+
+impl Drop for HeldClipboard {
+    fn drop(&mut self) {
+        // SAFETY: this thread opened the clipboard.
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+impl Board {
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { GetForegroundWindow() == self.window }
+    }
+
+    /// Moves the window, and puts it in front of all others from then on.
+    pub fn keep_on_top_at(&self, (x, y): Point) {
+        // SAFETY: a plain call.
+        unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE) }.expect("move the window");
+    }
+}
+
+impl Cap {
+    /// Waits for a complete picture in the screenshots folder.
+    pub fn saved_file(&self) -> PathBuf {
+        let is_complete = |file: &PathBuf| {
+            file.extension().is_some_and(|e| e == "png") && fs::metadata(file).is_ok_and(|file| file.len() > 0)
+        };
+        until("a saved picture", || self.shots().into_iter().find(is_complete))
+    }
 }
