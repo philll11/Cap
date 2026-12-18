@@ -422,10 +422,6 @@ impl App {
     }
 
     fn obey(self: &Rc<Self>, command: Command) {
-        if command != Command::Quit {
-            // Who asks for something wants the program to stay, also while an editor still holds up an earlier Quit.
-            self.keep_running();
-        }
         match command {
             Command::Capture => self.capture(Action::Capture),
             Command::CaptureWindow => self.capture(Action::CaptureWindow),
@@ -442,6 +438,7 @@ impl App {
 
     /// Starts one of the four captures. Safe to call from a window procedure.
     pub fn capture(self: &Rc<Self>, action: Action) {
+        self.keep_running();
         if overlay::is_open() {
             if action == Action::Capture {
                 overlay::shortcut_again();
@@ -591,6 +588,7 @@ impl App {
     }
 
     pub fn open_preferences(&self, tab: Tab) {
+        self.keep_running();
         let open = self.preferences.borrow().clone();
         match open {
             Some(preferences) => preferences.show(tab),
@@ -779,7 +777,8 @@ impl App {
         self.finish_work(Some(LAST_SAVES));
     }
 
-    /// Takes back Quit, because the person wants to keep an editor or uses the program again.
+    /// Takes back Quit, which an editor can still hold up, because the person wants to keep that editor or uses the
+    /// program again.
     pub fn keep_running(&self) {
         if self.is_quitting.take() {
             instance::stay(&self.instance);

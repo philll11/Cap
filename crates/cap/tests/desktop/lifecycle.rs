@@ -37,6 +37,26 @@ fn quitting_with_marks_asks_first() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn a_capture_takes_quit_back() {
+    let _turn = desktop();
+    let board = Board::open();
+    let mut cap = Cap::start("used", "");
+    leave_a_mark(&board, &cap);
+    let editor = cap.editor();
+    let quit = cap.ask_to_quit();
+    until("the question", || editor.control("Discard"));
+    cap.freeze();
+    press(&[ESC]);
+    assert!(!quit.wait(), "the program is in use");
+    editor.click_on("Discard");
+    cap.wait_until_gone("Screenshot");
+    cap.freeze();
+    press(&[ESC]);
+    assert!(cap.is_running());
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn windows_does_not_shut_down_over_marks() {
     let _turn = desktop();
     let board = Board::open();
