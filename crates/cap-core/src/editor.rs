@@ -862,7 +862,9 @@ impl Editor {
     pub fn duplicate(&mut self, measure: &dyn TextMeasure, now: Duration) {
         let Some(id) = self.selection.filter(|_| self.draft.is_none()) else { return };
         let mut doc = self.document().clone();
-        let (shift, image) = (12.0 * doc.scale, Rect::from(doc.crop));
+        let image = Rect::from(doc.crop);
+        // Less on a small image, where it could lead past the edge either way.
+        let shift = (12.0 * doc.scale).min(image.width().min(image.height()) / 4.0);
         // To the right and down, or back when hardly anything of the copy would be left on the image.
         let along = |low: f32, high: f32| if low + 2.0 * shift > high { -shift } else { shift };
         self.last_id += 1;

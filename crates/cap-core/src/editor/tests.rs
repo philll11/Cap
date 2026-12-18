@@ -932,6 +932,26 @@ fn copies_stay_on_the_image() {
 }
 
 #[test]
+fn copies_stay_on_a_small_image() {
+    for (width, height) in [(200, 4), (5, 200), (30, 30)] {
+        let (right, bottom) = (width as f32, height as f32);
+        for start in [0.0, 0.3, 0.6] {
+            let mut e = editor_of(width, height, Tool::Obfuscate, 2.5);
+            let along = |share: f32| at(right * share, bottom * share, 0.01);
+            e.pressed(along(start), M, T0);
+            e.moved(along(start + 0.3), M);
+            e.released(along(start + 0.3), M, T0);
+            e.set_tool(Tool::Select, M, T0);
+            e.pressed(along(start + 0.1), M, T0);
+            e.released(along(start + 0.1), M, T0);
+            e.duplicate(M, T0);
+            let [_, copy] = &e.document().marks[..] else { panic!("no copy on {width} x {height} from {start}") };
+            assert!(copy.painted_bounds(2.5, M).overlaps(&image(&e)), "{width} x {height} from {start}: {copy:?}");
+        }
+    }
+}
+
+#[test]
 fn the_first_crop_frame_can_start_close_to_the_edge() {
     for unit in [0.5, 1.0, 2.5] {
         for (from, to, kept) in [
