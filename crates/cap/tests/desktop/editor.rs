@@ -207,3 +207,137 @@ fn losing_the_keyboard_ends_a_drag() {
     assert!(columns.clone().count() <= 62 && rows.clone().count() <= 42, "{columns:?}, {rows:?}");
     cap.wait_until_gone("Screenshot");
 }
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_copy_key_copies_the_picture_while_typing() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("copy-key", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    press(&[u16::from(b'T')]);
+    click(editor.middle());
+    type_text("Text");
+    let before = copies();
+    press(&[CTRL, u16::from(b'C')]);
+    let written = copied_after(before);
+    assert!(plain.pixels() != written.pixels(), "the text is missing");
+    // The same in a field, which only copies its number while that is selected.
+    press(&[u16::from(b'Z')]);
+    until("the options of Resize", || editor.control("75%"));
+    editor.click_on("Width in pixels");
+    press(&[CTRL, u16::from(b'A')]);
+    for digit in *b"200" {
+        press(&[u16::from(digit)]);
+    }
+    let before = copies();
+    press(&[CTRL, u16::from(b'C')]);
+    assert_eq!(copied_after(before).width(), 200);
+    press(&[CTRL, ENTER]);
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn an_emoji_that_is_typed_in_two_halves_ends_up_in_the_picture() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("emoji", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    press(&[u16::from(b'T')]);
+    click(editor.middle());
+    // Nothing else is typed, because a text without any characters leaves no mark.
+    type_text("😀");
+    let before = copies();
+    press(&[CTRL, ENTER]);
+    let written = copied_after(before);
+    assert!(plain.pixels() != written.pixels(), "the emoji is missing");
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_delete_button_deletes_the_selected_mark() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("delete", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    let (x, y) = editor.middle();
+    press(&[u16::from(b'R')]);
+    drag((x - 80, y - 60), (x + 80, y + 60));
+    editor.click_on("Delete mark, Delete");
+    until("the button goes", || editor.control("Delete mark, Delete").is_none().then_some(()));
+    let before = copies();
+    press(&[CTRL, ENTER]);
+    assert!(plain.pixels() == copied_after(before).pixels(), "the mark is still there");
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn small_turns_of_the_wheel_zoom_by_one_step() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("wheel", "");
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let editor = cap.editor();
+    let shows = |zoom: u32| editor.control(&format!("Zoom {zoom}%, show at 100%")).map(|_| ());
+    until("the picture at its own size", || shows(100));
+    point_at(editor.middle());
+    turn_wheel_with_ctrl(6, 20);
+    until("one step", || shows(150));
+    // This only comes out right when the steps before it were right too.
+    turn_wheel_with_ctrl(6, 20);
+    until("another step", || shows(200));
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_next_number_stays_under_the_pointer_while_zooming() {
+    const PLUS: u16 = 0xBB;
+    const MINUS: u16 = 0xBD;
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("preview", "");
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let editor = cap.editor();
+    let (x, y) = editor.middle();
+    let (near, far) = ((x - 60, y - 40), (x + 100, y + 60));
+    press(&[u16::from(b'N')]);
+    point_at(far);
+    let small = until("the picture at its own size", || {
+        // Neighbours differ in the pattern, and not in an empty window.
+        Some(look_at(near)).filter(|seen| seen.windows(2).all(|two| two[0] != two[1]))
+    });
+    press(&[CTRL, PLUS]);
+    let large = until("a larger picture", || Some(look_at(near)).filter(|seen| *seen != small));
+    press(&[CTRL, MINUS]);
+    until("the picture at its own size", || (look_at(near) == small).then_some(()));
+    point_at(near);
+    press(&[CTRL, PLUS]);
+    until("the number under the pointer", || {
+        // The preview covers the larger picture with 60% red, apart from its white digit.
+        let is_red = |now: &[u8; 4], then: &[u8; 4]| {
+            let mixed =
+                [0x2A, 0x1D, 0xE1].into_iter().zip(then).map(|(red, then)| red as f32 * 0.6 + *then as f32 * 0.4);
+            mixed.zip(now).all(|(mixed, now)| (mixed - *now as f32).abs() < 4.0)
+        };
+        let seen = look_at(near);
+        let red = seen.iter().zip(&large).filter(|(now, then)| is_red(now, then)).count();
+        (red * 3 > seen.len()).then_some(())
+    });
+}

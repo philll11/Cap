@@ -35,8 +35,8 @@ use windows::{
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
                 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
-                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
-                MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+                MOUSEINPUT, MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
@@ -646,4 +646,27 @@ pub fn difference(a: &Bitmap, b: &Bitmap) -> (RangeInclusive<u32>, RangeInclusiv
     let (width, height) = (a.width(), a.height());
     let columns = range(width, &|x| (0..height).any(|y| pixel(a, x, y) != pixel(b, x, y)));
     (columns, range(height, &|y| (0..width).any(|x| pixel(a, x, y) != pixel(b, x, y))))
+}
+
+// Looking closely
+
+/// Turns the wheel `times` times while Ctrl is held. One notch of a mouse wheel is 120.
+pub fn turn_wheel_with_ctrl(amount: i32, times: usize) {
+    send(&[key(CTRL, KEYBD_EVENT_FLAGS::default())]);
+    for _ in 0..times {
+        let mi = MOUSEINPUT { dwFlags: MOUSEEVENTF_WHEEL, mouseData: amount as u32, ..Default::default() };
+        send(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }]);
+    }
+    send(&[key(CTRL, KEYEVENTF_KEYUP)]);
+}
+
+/// The pixels of a small square around a place on the screen, without the pointer.
+pub fn look_at((x, y): Point) -> Vec<[u8; 4]> {
+    const REACH: i32 = 5;
+    let screen = capture::Frozen::take().expect("take a picture of the screen").everything();
+    let (left, top) = (x - screen.area.left, y - screen.area.top);
+    let rows = top - REACH..=top + REACH;
+    rows.flat_map(|y| (left - REACH..=left + REACH).map(move |x| (x as u32, y as u32)))
+        .map(|(x, y)| *pixel(&screen.image, x, y))
+        .collect()
 }
