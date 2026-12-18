@@ -302,9 +302,15 @@ export component EditorWindow inherits Window {
         }
     }
 
+    // Slint clears whole pixels around a change, but only repaints what the change overlaps. The rows around the canvas
+    // therefore end on a whole pixel, or a change on one side would wipe a line from the other.
+    pure function whole(height: length) -> length {
+        return round(height / 1phx) * 1phx;
+    }
+
     VerticalLayout {
         toolbar := HorizontalLayout {
-            height: 27px + 1.5rem;
+            height: root.whole(27px + 1.5rem);
             padding: 4px;
             padding-left: 8px;
             padding-right: 8px;
@@ -404,7 +410,7 @@ export component EditorWindow inherits Window {
 
         // Keeps its height when it is empty, so that the canvas never jumps.
         options := HorizontalLayout {
-            height: 19px + 1.5rem;
+            height: root.whole(19px + 1.5rem);
             padding: 6px;
             padding-left: 14px;
             padding-right: 14px;
@@ -608,7 +614,7 @@ export component EditorWindow inherits Window {
         }
 
         Rectangle {
-            height: 1px;
+            height: root.whole(1px);
             background: Look.divider;
         }
 
@@ -621,10 +627,13 @@ export component EditorWindow inherits Window {
             accessible-label: root.canvas-description;
 
             for tile[index] in root.tiles: Image {
-                x: Math.mod(index, root.tile-columns) * root.tile-side;
-                y: floor(index / root.tile-columns) * root.tile-side;
-                width: root.tile-side;
-                height: root.tile-side;
+                // The margin is too small to see. Without it, a rounding error could take a tile into the next pixel.
+                property <length> margin: 0.02phx;
+
+                x: Math.mod(index, root.tile-columns) * root.tile-side + self.margin;
+                y: floor(index / root.tile-columns) * root.tile-side + self.margin;
+                width: root.tile-side - 2 * self.margin;
+                height: root.tile-side - 2 * self.margin;
                 source: tile;
                 image-rendering: ImageRendering.pixelated;
                 accessible-role: AccessibleRole.none;
@@ -710,12 +719,12 @@ export component EditorWindow inherits Window {
         }
 
         Rectangle {
-            height: 1px;
+            height: root.whole(1px);
             background: Look.divider;
         }
 
         HorizontalLayout {
-            height: 11px + 1.5rem;
+            height: root.whole(11px + 1.5rem);
             padding-left: 14px;
             padding-right: 6px;
             padding-top: 2px;
