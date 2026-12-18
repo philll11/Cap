@@ -44,6 +44,8 @@ const BLINK: Duration = Duration::from_millis(530);
 /// Distance that arrow keys move a mark, in image pixels.
 const NUDGE: f32 = 1.0;
 const FAST_NUDGE: f32 = 10.0;
+/// What Slint reports for one notch of a mouse wheel.
+const NOTCH: f32 = 60.0;
 /// No image is larger than this after resizing.
 const MOST_PIXELS: u32 = 30_000;
 
@@ -82,6 +84,8 @@ pub struct EditorWindow {
     /// Where the pointer was when it last moved the image, while it does.
     panning: Cell<Option<Point>>,
     space_is_down: Cell<bool>,
+    /// How far the wheel has turned since the last zoom step.
+    turned: Cell<f32>,
     fingers: RefCell<Fingers>,
     /// The styles that this window last passed on to the settings.
     remembered: RefCell<Styles>,
@@ -123,6 +127,7 @@ impl EditorWindow {
             hovering: Cell::new(None),
             panning: Cell::new(None),
             space_is_down: Cell::new(false),
+            turned: Cell::new(0.0),
             fingers: RefCell::default(),
             remembered: RefCell::new(settings.styles.clone()),
             started_jobs: Cell::new(0),
@@ -454,12 +459,15 @@ impl EditorWindow {
 
     fn scrolled(&self, x: f32, y: f32, (dx, dy): (f32, f32), control: bool, shift: bool) {
         if control {
-            if dy != 0.0 {
-                let mut view = self.view.get();
-                view.zoom_step(dy > 0.0, Some(self.at(x, y)));
-                self.view.set(view);
+            let (steps, turned) = zoom_steps(self.turned.get(), dy);
+            self.turned.set(turned);
+            let mut view = self.view.get();
+            for _ in 0..steps.abs() {
+                view.zoom_step(steps > 0, Some(self.at(x, y)));
             }
+            self.view.set(view);
         } else {
+            self.turned.set(0.0);
             let scale = self.scale();
             let (dx, dy) = if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
             self.pan(dx * scale, dy * scale);
@@ -967,6 +975,14 @@ impl Fingers {
     }
 }
 
+/// The zoom steps for a turn of the wheel by `dy` after `turned`, and what is left of it.
+///
+/// Touchpads and fine wheels report many small turns, which only make a step together.
+fn zoom_steps(turned: f32, dy: f32) -> (i32, f32) {
+    let turned = if turned * dy < 0.0 { dy } else { turned + dy };
+    ((turned / NOTCH) as i32, turned % NOTCH)
+}
+
 /// Which commands keep working while a text or a field has the keyboard.
 fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
     let is_command = matches!(
@@ -1040,6 +1056,22 @@ mod tests {
         // Between the two pinches, one finger stays on the screen.
         let twice = [(Down, 1), (Up, 2), (Down, 1), (Up, 2), (Down, 1), (Up, 1)];
         assert_eq!(left_over(&[&twice[..], &one].concat()), [&twice[..1], &one].concat());
+    }
+
+    #[test]
+    fn small_turns_of_the_wheel_add_up_to_one_zoom_step() {
+        assert_eq!(zoom_steps(0.0, NOTCH), (1, 0.0));
+        assert_eq!(zoom_steps(0.0, -2.5 * NOTCH), (-2, -0.5 * NOTCH));
+        let mut turned = 0.0;
+        let mut turn = |dy: f32| {
+            let steps;
+            (steps, turned) = zoom_steps(turned, dy);
+            steps
+        };
+        let steps: Vec<i32> = (0..40).map(|_| turn(1.5)).collect();
+        assert_eq!((steps[..39].iter().sum::<i32>(), steps[39]), (0, 1));
+        // What is left of a turn does not hold up the next one the other way.
+        assert_eq!((turn(59.0), turn(-60.0)), (0, -1));
     }
 
     #[test]
