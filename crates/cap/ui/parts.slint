@@ -386,7 +386,7 @@ export component TabBar {
                     width: parent.width - 4px;
                     height: parent.height - 8px;
                     border-radius: 5px;
-                    background: area.has-hover ? Look.hover : transparent;
+                    background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : transparent;
 
                     if scope.has-focus && root.current == index: FocusRing { }
                 }

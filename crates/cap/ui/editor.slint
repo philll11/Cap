@@ -123,7 +123,7 @@ component SizeButton {
 
     Rectangle {
         border-radius: 5px;
-        background: area.has-hover && !root.active ? Look.hover : root.active ? Look.selected : transparent;
+        background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : root.active ? Look.selected : transparent;
     }
 
     if root.active && !root.shows-focus: ChosenBar {
