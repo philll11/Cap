@@ -107,6 +107,37 @@ impl Mark {
         Some(Rect::from_corners(*origin, far))
     }
 
+    /// Moves the box around a text as little as needed to lie in `area`. The tip of a speech bubble stays.
+    pub fn move_text_into(&mut self, area: &Rect, scale: f32, measure: &dyn TextMeasure) {
+        if let Some(text_box) = self.text_box(scale, measure) {
+            self.put_text_at(&text_box.moved_into(area));
+        }
+    }
+
+    /// Gives a text its place after its box changed size. `before` is the box as it was.
+    ///
+    /// A text grows to the right and down until it meets the edge of `image`, and from there the other way. The box of
+    /// a speech bubble also keeps the side that faces the tip, so that it does not cover what the tip points at.
+    pub fn place_text(&mut self, before: &Rect, image: &Rect, scale: f32, measure: &dyn TextMeasure) {
+        // Always from the same place, so that typing something and deleting it again changes nothing.
+        self.put_text_at(before);
+        let Some(now) = self.text_box(scale, measure) else { return };
+        let (wider, higher) = (now.width() - before.width(), now.height() - before.height());
+        let (dx, dy) = match &self.shape {
+            Shape::Bubble { tip, .. } if tip.y > before.bottom => (0.0, -higher),
+            Shape::Bubble { tip, .. } if tip.x > before.right && tip.y >= before.top => (-wider, 0.0),
+            _ => (0.0, 0.0),
+        };
+        // A text that was partly outside the image may stay there.
+        self.put_text_at(&now.offset(dx, dy).moved_into(&image.union(before)));
+    }
+
+    fn put_text_at(&mut self, place: &Rect) {
+        if let Shape::Text { origin, .. } | Shape::Bubble { origin, .. } = &mut self.shape {
+            *origin = Point::new(place.left, place.top);
+        }
+    }
+
     /// The area this mark can paint, including line width.
     pub fn painted_bounds(&self, scale: f32, measure: &dyn TextMeasure) -> Rect {
         let stroke = self.size.stroke() * scale;
@@ -120,7 +151,10 @@ impl Mark {
                 line.union(&Rect::from_corners(*to, end)).inflate(stroke * ARROW_HEAD_WIDTH / 2.0)
             }
             Shape::Line { from, to } => Rect::from_corners(*from, *to).inflate(stroke),
-            Shape::Rectangle(r) | Shape::Ellipse(r) => r.inflate(self.size.outline() * scale),
+            Shape::Rectangle(r) | Shape::Ellipse(r) => {
+                let width = self.size.outline() * scale;
+                outline(r, width).inflate(width / 2.0)
+            }
             Shape::Pen(points) => bounds_of(points).inflate(stroke),
             Shape::Text { .. } => text_box(),
             Shape::Bubble { tip, .. } => {
@@ -157,6 +191,13 @@ impl Mark {
             _ => 2,
         }
     }
+}
+
+/// The middle of the line around a rectangle or ellipse. The whole line lies inside `area`, so that a shape along the
+/// edge of the image keeps it. On an area that is narrower than the line, it runs along the middle.
+pub fn outline(area: &Rect, width: f32) -> Rect {
+    let (x, y) = (width.min(area.width()) / 2.0, width.min(area.height()) / 2.0);
+    Rect { left: area.left + x, top: area.top + y, right: area.right - x, bottom: area.bottom - y }
 }
 
 fn bounds_of(points: &[Point]) -> Rect {
@@ -241,7 +282,8 @@ impl Document {
         self.crop = area;
         let (kept, scale) = (Rect::from(area), self.scale);
         self.marks.retain(|m| m.painted_bounds(scale, measure).overlaps(&kept));
-        self.numbers.retain(|l| badge_reaches(l, scale, &kept, 0.0));
+        // Less than half a badge does not show its number, and would still take one.
+        self.numbers.retain(|l| kept.contains(l.center));
     }
 
     pub fn mark(&self, id: MarkId) -> Option<&Mark> {
@@ -273,7 +315,9 @@ impl Document {
         if let Some(mark) = self.mark_mut(id) {
             mark.offset(dx, dy);
         }
-        self.numbers.move_by(id, dx, dy);
+        if let Some(badge) = self.numbers.get(id) {
+            self.numbers.move_to(id, badge.center.offset(dx, dy));
+        }
     }
 
     /// Marks in the order they are painted, without the numbers on top.
@@ -402,14 +446,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_badge_beside_the_corner_of_a_crop_does_not_keep_its_number() {
+    fn a_badge_keeps_its_number_while_its_centre_is_in_the_crop() {
         let mut d = blank(400, 400, 1.0);
-        for (id, x) in [(1, 300.0), (2, 100.0), (3, 350.0)] {
+        for (id, x) in [(1, 100.0), (2, 200.0), (3, 300.0)] {
             d.numbers.add(Badge { id, center: Point::new(x, 100.0) }, Color::Red, Size::Medium);
         }
-        // The corner lies inside the square around badge 2, but outside the circle.
-        d.crop_to(PxRect::new(113, 113, 400, 400), &FixedWidth);
-        assert_eq!(d.numbers.labels().map(|l| (l.id, l.number)).collect::<Vec<_>>(), [(1, 1), (3, 2)]);
+        let shown = |d: &Document| d.numbers.labels().map(|l| (l.id, l.number)).collect::<Vec<_>>();
+        d.crop_to(PxRect::new(100, 0, 300, 100), &FixedWidth);
+        assert_eq!(shown(&d), [(1, 1), (2, 2), (3, 3)], "on the edge");
+        d.crop_to(PxRect::new(101, 0, 300, 100), &FixedWidth);
+        assert_eq!(shown(&d), [(2, 1), (3, 2)]);
     }
 
     #[test]

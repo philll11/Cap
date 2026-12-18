@@ -33,6 +33,7 @@ export enum EditorButton {
     fit,
     apply-crop,
     leave-tool,
+    delete,
     show-file,
 }
 
@@ -94,7 +95,12 @@ component SwatchButton {
             }
         }
 
-        if root.shows-focus: FocusRing { }
+        if root.shows-focus: FocusRing {
+            x: -2px;
+            y: -2px;
+            width: parent.width + 4px;
+            height: parent.height + 4px;
+        }
     }
 }
 
@@ -117,10 +123,10 @@ component SizeButton {
 
     Rectangle {
         border-radius: 5px;
-        background: area.has-hover && !root.active ? Look.hover : root.active ? Look.selected : transparent;
+        background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : root.active ? Look.selected : transparent;
     }
 
-    if root.active: ChosenBar {
+    if root.active && !root.shows-focus: ChosenBar {
         y: parent.height - self.height;
     }
 
@@ -157,6 +163,7 @@ export component EditorWindow inherits Window {
     in property <string> redo-keys;
     in property <string> save-keys;
     in property <string> copy-keys;
+    in property <string> delete-keys;
 
     // Options of the tool or of the selected mark
     in property <[Swatch]> swatches;
@@ -172,6 +179,7 @@ export component EditorWindow inherits Window {
     in property <string> output-width;
     in property <string> output-height;
     in property <bool> has-screen-size;
+    in property <bool> can-delete;
     in property <string> hint;
 
     // Canvas
@@ -205,11 +213,17 @@ export component EditorWindow inherits Window {
     // Read out by screen readers, and not shown.
     in property <string> announcement;
 
+    // Windows does not let the window become smaller than this.
+    out property <length> least-width: max(toolbar.min-width, options.min-width);
+    out property <length> least-height: 420px;
+
     in-out property <bool> asks-to-close;
 
     out property <bool> canvas-has-keys: canvas-scope.has-focus;
     out property <bool> text-has-keys: text-box.has-focus;
     out property <bool> field-has-keys: number-field.has-focus || width-field.has-focus || height-field.has-focus;
+    // In the text or the field that has the keyboard.
+    out property <bool> has-selected-text: (text-box.has-focus && root.typed-cursor != root.typed-anchor) || number-field.has-selection || width-field.has-selection || height-field.has-selection;
 
     callback choose-tool(index: int);
     callback choose-color(index: int);
@@ -221,7 +235,7 @@ export component EditorWindow inherits Window {
     callback choose-percentage(percentage: int);
     callback choose-screen-size();
     callback pressed(button: EditorButton);
-    callback pointer(step: PointerStep, button: PointerEventButton, x: length, y: length, shift: bool);
+    callback pointer(step: PointerStep, button: PointerEventButton, finger: int, x: length, y: length, shift: bool);
     callback pointer-left();
     callback double-clicked(x: length, y: length);
     callback scrolled(x: length, y: length, dx: length, dy: length, control: bool, shift: bool);
@@ -264,8 +278,8 @@ export component EditorWindow inherits Window {
     icon: @image-url("../assets/cap.svg");
     default-font-size: root.text-size;
     background: Palette.background;
-    min-width: max(880px, toolbar.min-width, options.min-width);
-    min-height: 420px;
+    min-width: root.least-width;
+    min-height: root.least-height;
 
     property <[image]> tool-icons: [
         @image-url("icons/select.svg"),
@@ -318,6 +332,9 @@ export component EditorWindow inherits Window {
             tools-scope := FocusScope {
                 width: tools.preferred-width;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Tools";
+                accessible-delegate-focus: root.tool;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.tool > 0 {
                         root.choose-tool(root.tool - 1);
@@ -408,18 +425,21 @@ export component EditorWindow inherits Window {
             }
         }
 
-        // Keeps its height when it is empty, so that the canvas never jumps.
+        // Keeps its height when it is empty, so that the canvas never jumps. The groups bring their own space along,
+        // because the ones that are hidden would still get some from the layout.
         options := HorizontalLayout {
             height: root.whole(19px + 1.5rem);
             padding: 6px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 4px;
             alignment: LayoutAlignment.start;
 
             if root.has-color: colors := FocusScope {
                 width: 8 * 28px + 7 * 2px;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Colour";
+                accessible-delegate-focus: root.color-index;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.color-index > 0 {
                         root.choose-color(root.color-index - 1);
@@ -447,11 +467,16 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.has-size: VerticalDivider { }
+            if root.has-size: VerticalDivider {
+                width: 17px;
+            }
 
             if root.has-size: sizes := FocusScope {
                 width: 33px + 4.5rem;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Size";
+                accessible-delegate-focus: root.size-index;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.size-index > 0 {
                         root.choose-size(root.size-index - 1);
@@ -485,6 +510,7 @@ export component EditorWindow inherits Window {
                 width: root.has-number ? number-row.preferred-width : 0px;
 
                 number-row := HorizontalLayout {
+                    padding-left: 4px;
                     spacing: 8px;
 
                     VerticalDivider { }
@@ -515,6 +541,7 @@ export component EditorWindow inherits Window {
                 width: root.is-resizing ? size-row.preferred-width : 0px;
 
                 size-row := HorizontalLayout {
+                    padding-right: 4px;
                     spacing: 8px;
 
                     Text {
@@ -581,34 +608,57 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.is-cropping: HorizontalLayout {
-                spacing: 8px;
+            if root.is-cropping: Rectangle {
+                width: crop-row.preferred-width;
 
-                Text {
-                    text: "Drag over the part you want to keep";
-                    vertical-alignment: TextVerticalAlignment.center;
-                    color: Look.secondary;
-                }
+                crop-row := HorizontalLayout {
+                    // The buttons are taller than the rest of the strip, and stay in the middle of it.
+                    height: self.preferred-height;
+                    spacing: 8px;
 
-                Button {
-                    text: "Apply";
-                    primary: true;
-                    clicked => {
-                        root.pressed(EditorButton.apply-crop);
+                    Text {
+                        text: "Drag over the part you want to keep";
+                        vertical-alignment: TextVerticalAlignment.center;
+                        color: Look.secondary;
+                    }
+
+                    Button {
+                        text: "Apply";
+                        primary: true;
+                        clicked => {
+                            root.pressed(EditorButton.apply-crop);
+                        }
+                    }
+
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.pressed(EditorButton.leave-tool);
+                        }
                     }
                 }
+            }
 
-                Button {
-                    text: "Cancel";
-                    clicked => {
-                        root.pressed(EditorButton.leave-tool);
-                    }
+            if root.has-color && (root.can-delete || root.hint != ""): VerticalDivider {
+                width: 17px;
+            }
+
+            if root.can-delete: IconButton {
+                side: 28px;
+                icon-side: 16px;
+                icon: @image-url("icons/delete.svg");
+                name: "Delete mark";
+                keys: root.delete-keys;
+                clicked => {
+                    root.pressed(EditorButton.delete);
                 }
             }
 
             if root.hint != "": Text {
                 text: root.hint;
                 vertical-alignment: TextVerticalAlignment.center;
+                // A hint comes and goes while people work, so it must not make the window wider.
+                overflow: TextOverflow.elide;
                 color: Look.secondary;
             }
         }
@@ -644,6 +694,8 @@ export component EditorWindow inherits Window {
             }
 
             area := TouchArea {
+                // This also cancels a press that is still held, whose release could take the keyboard from the question.
+                enabled: !root.asks-to-close;
                 property <[MouseCursor]> shapes: [
                     MouseCursor.default,
                     MouseCursor.crosshair,
@@ -660,13 +712,13 @@ export component EditorWindow inherits Window {
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down {
                         canvas-scope.focus();
-                        root.pointer(PointerStep.down, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.down, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else if event.kind == PointerEventKind.up {
-                        root.pointer(PointerStep.up, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.up, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else if event.kind == PointerEventKind.move {
-                        root.pointer(PointerStep.move, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.move, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else {
-                        root.pointer(PointerStep.cancel, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.cancel, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     }
                 }
                 double-clicked => {
@@ -741,13 +793,27 @@ export component EditorWindow inherits Window {
                 width: 12px;
             }
 
-            Text {
+            message-text := Text {
                 text: root.message;
                 vertical-alignment: TextVerticalAlignment.center;
                 horizontal-stretch: root.message-has-file ? 0 : 1;
                 overflow: TextOverflow.elide;
                 color: root.message-is-error ? Look.error : Palette.foreground;
                 accessible-live-region: polite;
+
+                // The end of a long message has to be readable somewhere.
+                if message-text.width < message-text.preferred-width: Tooltip {
+                    VerticalLayout {
+                        padding: 8px;
+
+                        Text {
+                            width: min(message-text.preferred-width, root.width / 2);
+                            text: root.message;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                }
             }
 
             if root.message != "" && root.message-has-file: TextButton {
@@ -799,7 +865,7 @@ export component EditorWindow inherits Window {
             TextButton {
                 text: "Fit";
                 name: "Fit to window";
-                tip: "Show the whole image";
+                tip: "Show the whole screenshot";
                 clicked => {
                     root.pressed(EditorButton.fit);
                 }
@@ -809,8 +875,8 @@ export component EditorWindow inherits Window {
 
     question := Question {
         visible: root.asks-to-close;
-        title: "Keep your changes?";
-        text: "Your marks have not been copied or saved.";
+        title: "Keep this screenshot?";
+        text: "This version has not been copied or saved.";
         choices: ["Copy and close", "Discard", "Cancel"];
         chosen(index) => {
             root.answered(index == 0 ? CloseAnswer.copy-and-close : index == 1 ? CloseAnswer.discard : CloseAnswer.cancel);

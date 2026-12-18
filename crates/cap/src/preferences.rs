@@ -22,7 +22,7 @@ use slint::{
 use crate::{
     PreferencesWindow as Ui, ShortcutRow,
     app::{App, app},
-    autostart, dialogs, folders,
+    autostart, dialogs,
     hotkeys::Trouble,
     keys, windowing,
 };
@@ -98,6 +98,10 @@ impl Preferences {
         windowing::bring_to_front(self.ui.window());
     }
 
+    pub fn close(&self) {
+        let _ = self.ui.hide();
+    }
+
     fn connect(self: &Rc<Self>) {
         macro_rules! on {
             ($register:ident, |$window:ident, $app:ident $(, $argument:ident)*| $body:expr) => {{
@@ -121,18 +125,27 @@ impl Preferences {
             });
         });
         on!(on_choose_folder, |window, app| {
-            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, folder| {
-                if let Some(folder) = folder {
-                    app.change_settings(|s| s.folder = Some(folder));
+            window.general_error(false, "");
+            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, chosen| {
+                if let Ok(Some(folder)) = &chosen {
+                    app.change_settings(|s| s.folder = Some(folder.clone()));
                     app.refresh_windows();
+                }
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(chosen.is_err(), dialogs::FAILED);
                 }
             });
         });
-        on!(on_reset_folder, |_window, app| app.change_settings(|s| s.folder = None));
-        on!(on_open_folder, |window, app| {
-            let folder = app.screenshots_folder();
-            let failed = std::fs::create_dir_all(&folder).is_err() || folders::open(&folder).is_err();
-            window.general_error(failed, "The folder could not be opened.");
+        on!(on_reset_folder, |window, app| {
+            window.general_error(false, "");
+            app.change_settings(|s| s.folder = None);
+        });
+        on!(on_open_folder, |_window, app| {
+            app.open_folder(|app, opened| {
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(!opened, "The folder could not be opened.");
+                }
+            });
         });
         on!(on_give_back, |window, app| {
             let failed = app.give_print_screen_back().is_err();
@@ -157,7 +170,6 @@ impl Preferences {
             window.stop_recording(&app);
             app.take_print_screen();
         });
-        on!(on_open_windows_settings, |_window, app| app.open_keyboard_settings());
 
         self.ui.window().on_close_requested({
             let me = Rc::downgrade(self);
@@ -184,10 +196,16 @@ impl Preferences {
                     self.refresh();
                     return result;
                 }
+                let is_escape = keys::pressed(event) == Some(Shortcut::plain(vk::ESCAPE));
+                let is_press = event.state == ElementState::Pressed && !event.repeat;
+                if is_escape && is_press && !self.ui.get_asks_to_reset() {
+                    app.forget_preferences();
+                    return EventResult::PreventDefault;
+                }
             }
             WindowEvent::Focused(true) => {
-                // The person may have closed the program that had the shortcut.
-                app.retry_shortcuts();
+                // The person may have closed the program that had the shortcut, or changed the setting of Windows.
+                app.check_shortcuts();
                 self.refresh();
             }
             WindowEvent::Focused(false) => {
@@ -283,6 +301,7 @@ impl Preferences {
 
     fn stop_recording(&self, app: &App) {
         if self.recording.take().is_some() {
+            self.note.replace(None);
             self.silence.stop();
             app.stop_recording();
         }
@@ -302,13 +321,9 @@ impl Preferences {
         self.silence.stop();
         let is_plain = shortcut == Shortcut::plain(shortcut.key);
         match shortcut.key {
-            vk::ESCAPE if is_plain => {
-                self.note.replace(None);
-                self.stop_recording(app);
-            }
+            vk::ESCAPE if is_plain => self.stop_recording(app),
             // Leaves the field, so that the keyboard never gets stuck in it.
             vk::TAB if !shortcut.ctrl && !shortcut.alt => {
-                self.note.replace(None);
                 self.stop_recording(app);
                 return EventResult::Propagate;
             }
@@ -419,10 +434,10 @@ pub fn explain(trouble: Trouble, shortcut: &Shortcut) -> String {
 fn heading(action: Action) -> (&'static str, &'static str) {
     match action {
         Action::Capture => {
-            ("Capture", "Work in every app. Print Screen can fail while an administrator window is in front.")
+            ("Capture", "These work in every app. Print Screen can fail while an administrator window is in front.")
         }
-        Action::Tool(Tool::Select) => ("Tools", "Work while the editor is open"),
-        Action::CopyAndClose => ("Editor", "Work while the editor is open"),
+        Action::Tool(Tool::Select) => ("Tools", "These work in the editor."),
+        Action::CopyAndClose => ("Editor", "These work in the editor."),
         _ => ("", ""),
     }
 }

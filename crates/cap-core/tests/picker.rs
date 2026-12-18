@@ -2,7 +2,6 @@
 
 use cap_core::{geometry::*, picker::*};
 use proptest::prelude::*;
-use std::time::Duration;
 
 fn at(x: i32, y: i32) -> PxPoint {
     PxPoint::new(x, y)
@@ -38,7 +37,7 @@ enum Ev {
     Enter,
     Arrow(i32, i32),
     Space(bool),
-    Again(u64),
+    Again,
 }
 
 fn events() -> impl Strategy<Value = Vec<Ev>> {
@@ -52,7 +51,7 @@ fn events() -> impl Strategy<Value = Vec<Ev>> {
             1 => Just(Ev::Enter),
             2 => prop_oneof![Just((1, 0)), Just((-1, 0)), Just((0, 1)), Just((0, -1))].prop_map(|(x, y)| Ev::Arrow(x, y)),
             2 => any::<bool>().prop_map(Ev::Space),
-            1 => (0u64..600).prop_map(Ev::Again),
+            1 => Just(Ev::Again),
         ],
         1..60,
     )
@@ -125,9 +124,9 @@ proptest! {
                     other => prop_assert!(false, "{:?}", other),
                 },
                 Ev::Space(down) => { space = down; prop_assert_eq!(p.key(Key::Space { down }), Reply::Nothing); }
-                Ev::Again(ms) => {
-                    let r = p.shortcut_again(Duration::from_millis(ms));
-                    if ms < 300 || anchor.is_some() { prop_assert_eq!(r, Reply::Nothing); }
+                Ev::Again => {
+                    let r = p.shortcut_again();
+                    if anchor.is_some() { prop_assert_eq!(r, Reply::Nothing); }
                     else { done = Some(r); want = Some(Choice::Screen(d.monitors().iter().position(|m| m.bounds.contains(pointer)).unwrap())); }
                 }
             }

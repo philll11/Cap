@@ -8,14 +8,18 @@ use super::*;
 use crate::document::tests::{FixedWidth, blank};
 
 const M: &FixedWidth = &FixedWidth;
-static BLANK: LazyLock<Document> = LazyLock::new(|| blank(300, 200, 1.0));
-static BLANK_25: LazyLock<Document> = LazyLock::new(|| blank(300, 200, 2.5));
+static BLANKS: LazyLock<[Document; 5]> = LazyLock::new(|| {
+    [(300, 200, 1.0), (300, 200, 2.5), (1, 1, 1.0), (1, 1, 2.5), (200, 2, 1.0)].map(|(w, h, scale)| blank(w, h, scale))
+});
 
 #[derive(Clone, Debug)]
 enum Op {
     Press(Pointer),
     Move(Pointer),
     Release(Pointer),
+    /// The release of a drag does not arrive.
+    LoseRelease,
+    Abandon,
     Drag(Pointer, Pointer),
     /// Presses on a handle or another place of an existing mark.
     PressMark(prop::sample::Index, prop::sample::Index, f32, f32, f32),
@@ -33,6 +37,7 @@ enum Op {
     ApplyCrop,
     Width(u32),
     Height(u32),
+    ResizeTo(u32),
     Undo,
     Redo,
     Delete,
@@ -42,8 +47,8 @@ enum Op {
 }
 
 fn pointers() -> impl Strategy<Value = Pointer> {
-    let x = prop_oneof![(-2i32..16).prop_map(|n| n as f32 * 25.0), -60.0f32..360.0];
-    let y = prop_oneof![(-2i32..11).prop_map(|n| n as f32 * 25.0), -60.0f32..260.0];
+    let x = prop_oneof![(-2i32..16).prop_map(|n| n as f32 * 25.0), -60.0f32..360.0, -1.0f32..3.0];
+    let y = prop_oneof![(-2i32..11).prop_map(|n| n as f32 * 25.0), -60.0f32..260.0, -1.0f32..3.0];
     (x, y, prop::bool::weighted(0.2), prop::sample::select(vec![0.25, 1.0, 2.5]))
         .prop_map(|(x, y, shift, unit)| Pointer { at: Point::new(x, y), shift, unit })
 }
@@ -70,6 +75,9 @@ fn ops() -> impl Strategy<Value = Op> {
         1 => Just(Op::ApplyCrop),
         1 => (0u32..700).prop_map(Op::Width),
         1 => (0u32..700).prop_map(Op::Height),
+        1 => (0u32..700).prop_map(Op::ResizeTo),
+        1 => Just(Op::LoseRelease),
+        1 => Just(Op::Abandon),
         2 => Just(Op::Undo),
         2 => Just(Op::Redo),
         1 => Just(Op::Delete),
@@ -79,9 +87,9 @@ fn ops() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn runs() -> impl Strategy<Value = (bool, Tool, Vec<(Op, u64)>)> {
+fn runs() -> impl Strategy<Value = (usize, Tool, Vec<(Op, u64)>)> {
     let gap = prop::sample::select(vec![0u64, 100, 700, 1300]);
-    (any::<bool>(), prop::sample::select(Tool::ALL.to_vec()), prop::collection::vec((ops(), gap), 1..40))
+    (0..BLANKS.len(), prop::sample::select(Tool::ALL.to_vec()), prop::collection::vec((ops(), gap), 1..40))
 }
 
 fn apply(e: &mut Editor, op: &Op, now: Duration) {
@@ -89,6 +97,8 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
         Op::Press(p) => e.pressed(*p, M, now),
         Op::Move(p) => e.moved(*p, M),
         Op::Release(p) => e.released(*p, M, now),
+        Op::LoseRelease => e.finish_gesture(M, now),
+        Op::Abandon => e.abandon_gesture(),
         Op::Drag(a, b) => {
             e.pressed(*a, M, now);
             e.moved(*b, M);
@@ -117,18 +127,19 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
         Op::Finish => e.finish(M, now),
         Op::Escape => drop(e.escape(now)),
         Op::Color(c) => e.set_color(*c, now),
-        Op::Size(s) => e.set_size(*s, now),
+        Op::Size(s) => e.set_size(*s, M, now),
         Op::Number(n) => e.type_number(*n, now),
         Op::Digit(d) => drop(e.type_digit(*d, now)),
-        Op::Text(t) => e.set_text(t),
+        Op::Text(t) => e.set_text(t, M),
         Op::FinishText => drop(e.finish_text(now)),
         Op::ApplyCrop => e.apply_crop(M, now),
         Op::Width(w) => e.type_width(*w, now),
         Op::Height(h) => e.type_height(*h, now),
+        Op::ResizeTo(w) => e.resize_to_width(*w, now),
         Op::Undo => e.undo(),
         Op::Redo => e.redo(),
         Op::Delete => e.delete(now),
-        Op::Duplicate => e.duplicate(now),
+        Op::Duplicate => e.duplicate(M, now),
         Op::Nudge(x, y) => drop(e.nudge(*x, *y, now)),
         Op::Saved => e.mark_saved(),
     }
@@ -140,11 +151,10 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
 
 /// Plays a run and calls `check` with the editor before and after every step.
 fn play(
-    (large, tool, steps): &(bool, Tool, Vec<(Op, u64)>),
+    (image, tool, steps): &(usize, Tool, Vec<(Op, u64)>),
     mut check: impl FnMut(&Editor, &Document, &Document, &Op, bool) -> Result<(), TestCaseError>,
 ) -> Result<Editor, TestCaseError> {
-    let blank = if *large { &*BLANK_25 } else { &*BLANK };
-    let mut e = Editor::new(blank.clone(), Styles::default());
+    let mut e = Editor::new(BLANKS[*image].clone(), Styles::default());
     let mut now = Duration::ZERO;
     e.set_tool(*tool, M, now);
     for (op, gap) in steps {
@@ -179,6 +189,18 @@ proptest! {
                 all.sort_unstable();
                 all.dedup();
                 prop_assert_eq!(all.len(), n);
+            }
+            Ok(())
+        })?;
+    }
+
+    /// A hidden badge would still take a number.
+    #[test]
+    fn badges_stay_on_the_image(run in runs()) {
+        play(&run, |e, _, _, _, _| {
+            for d in [e.view(), e.document()] {
+                let image = Rect::from(d.crop);
+                prop_assert!(d.numbers.labels().all(|l| image.contains(l.center)), "{:?} in {:?}", d.numbers, image);
             }
             Ok(())
         })?;
@@ -221,8 +243,7 @@ proptest! {
             prop_assert!(Some(e.document()) != seen.last(), "an undo step that does nothing");
             seen.push(e.document().clone());
         }
-        let blank = if run.0 { &*BLANK_25 } else { &*BLANK };
-        prop_assert!(e.document() == blank, "start differs");
+        prop_assert!(e.document() == &BLANKS[run.0], "start differs");
         for expected in seen.iter().rev().skip(1) {
             prop_assert!(e.can_redo());
             e.redo();
@@ -238,6 +259,42 @@ proptest! {
             let (f, c) = (e.crop_frame, e.document().crop);
             prop_assert!(!f.is_empty() && f.intersect(&c) == Some(f), "{:?} in {:?}", f, c);
             prop_assert!(e.tool == Tool::Crop || f == c);
+            Ok(())
+        })?;
+    }
+
+    /// Only Delete and Undo take a mark away from the image. A crop takes what lies outside it.
+    #[test]
+    fn no_mark_disappears_by_itself(run in runs()) {
+        play(&run, |e, doc, view, op, _| {
+            if matches!(op, Op::Undo | Op::Redo | Op::Delete) { return Ok(()) }
+            let (now, image) = (e.document(), Rect::from(e.document().crop));
+            for m in doc.marks.iter().filter(|m| now.mark(m.id).is_none()) {
+                let is_outside = !m.painted_bounds(doc.scale, M).overlaps(&image);
+                let is_emptied = view.mark(m.id).is_some_and(Mark::is_empty_text);
+                prop_assert!(is_outside || is_emptied, "{:?} lost by {:?}", m, op);
+            }
+            for l in doc.numbers.labels().filter(|l| now.numbers.get(l.id).is_none()) {
+                prop_assert!(!image.contains(l.center), "{:?} lost by {:?}", l, op);
+            }
+            Ok(())
+        })?;
+    }
+
+    #[test]
+    fn every_position_is_a_number(run in runs()) {
+        play(&run, |e, _, _, _, _| {
+            for d in [e.view(), e.document()] {
+                for m in &d.marks {
+                    let b = m.painted_bounds(d.scale, M);
+                    prop_assert!([b.left, b.top, b.right, b.bottom].iter().all(|v| v.is_finite()), "{:?}", m);
+                    if let Shape::Rectangle(r) | Shape::Ellipse(r) | Shape::Highlight(r) | Shape::Obfuscate { area: r, .. } = &m.shape {
+                        prop_assert!(r.left <= r.right && r.top <= r.bottom, "{:?}", m);
+                    }
+                }
+                let (w, h) = d.output_size();
+                prop_assert!(w >= 1 && h >= 1 && w <= crate::document::MAX_SIDE && h <= crate::document::MAX_SIDE);
+            }
             Ok(())
         })?;
     }

@@ -25,7 +25,8 @@ fn main() {
 
 /// An `.ico` file with a sharp picture for every size that Windows asks for.
 fn windows_icon(svg: &[u8]) -> Vec<u8> {
-    let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).expect("parse the icon");
+    let tree =
+        usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).expect("parse the icon");
     let pictures = [16u32, 20, 24, 32, 40, 48, 64, 128, 256].map(|side| {
         let mut picture = tiny_skia::Pixmap::new(side, side).expect("the size is not zero");
         let scale = side as f32 / tree.size().width();

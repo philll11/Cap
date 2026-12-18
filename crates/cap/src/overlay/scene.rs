@@ -46,8 +46,12 @@ pub fn scene(picker: &Picker, monitor: usize, hint: &PxRect) -> Scene {
 pub fn label_area(bright: &PxRect, (width, height): (i32, i32), monitor: &PxRect, scale: f32) -> PxRect {
     let gap = (LABEL_GAP * scale).round() as i32;
     let below = bright.bottom + gap;
-    let top = if below + height <= monitor.bottom { below } else { bright.bottom.min(monitor.bottom) - gap - height };
-    at(bright.right - width, top, width, height, monitor)
+    let (right, top) = if below + height <= monitor.bottom {
+        (bright.right, below)
+    } else {
+        (bright.right.min(monitor.right) - gap, bright.bottom.min(monitor.bottom) - gap - height)
+    };
+    at(right - width, top, width, height, monitor)
 }
 
 /// Diagonally away from the picked region, so that it never covers what is being picked.
@@ -137,6 +141,12 @@ mod tests {
                 assert_eq!((magnifier.width(), magnifier.height()), (120, 120));
             }
         }
+    }
+
+    #[test]
+    fn a_label_inside_the_region_is_as_far_from_both_edges() {
+        let label = label_area(&DESK, (120, 26), &DESK, 1.0);
+        assert_eq!((DESK.right - label.right, DESK.bottom - label.bottom), (8, 8));
     }
 
     #[test]

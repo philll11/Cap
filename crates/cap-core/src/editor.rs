@@ -21,6 +21,8 @@ const GRAB_DISTANCE: f32 = 4.0;
 const HANDLE_DISTANCE: f32 = 10.0;
 /// Just the painted handle, so that a drawing tool can start the next mark close to the last one.
 const HANDLE_DISTANCE_WHILE_DRAWING: f32 = 6.0;
+/// The part of the image along its edge where a press does not start a crop frame, but takes hold of the edge.
+const BORDER: f32 = 3.0;
 
 /// Digits typed within this time of each other form one number.
 const TYPING_PAUSE: Duration = Duration::from_millis(1200);
@@ -78,9 +80,11 @@ enum CropPart {
 }
 
 /// Text that is being typed. The mark itself is part of `view()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Typing {
     id: MarkId,
+    /// The box around the text when typing started. It grows from here.
+    start: Rect,
 }
 
 /// Digits that are being typed as the number of a badge.
@@ -192,9 +196,9 @@ impl Editor {
         self.history.can_redo() && self.draft.is_none() && !self.has_open_crop()
     }
 
-    /// Whether the image looks the same as when it was last copied or saved.
+    /// Whether the image looks the same as when it was last copied or saved. `finish` would apply an open crop frame.
     pub fn is_saved(&self) -> bool {
-        self.view().looks_like(&self.saved)
+        self.view().looks_like(&self.saved) && !self.has_open_crop()
     }
 
     pub fn mark_saved(&mut self) {
@@ -247,6 +251,13 @@ impl Editor {
         self.finish_text(now);
     }
 
+    /// Ends and keeps a drag whose release will not arrive, for example because another window took the pointer.
+    pub fn finish_gesture(&mut self, measure: &dyn TextMeasure, now: Duration) {
+        if self.gesture != Gesture::None {
+            self.settle(measure, now);
+        }
+    }
+
     /// Ends whatever is in progress and forgets it.
     fn abandon(&mut self) {
         if let Gesture::Crop { before, .. } = self.gesture {
@@ -256,6 +267,13 @@ impl Editor {
         self.typing = None;
         self.draft = None;
         self.selection = self.selection.filter(|id| exists(self.document(), *id));
+    }
+
+    /// Ends and forgets a drag that was not meant as one.
+    pub fn abandon_gesture(&mut self) {
+        if self.gesture != Gesture::None {
+            self.abandon();
+        }
     }
 
     pub fn escape(&mut self, now: Duration) -> Escape {
@@ -308,24 +326,31 @@ impl Editor {
         self.restyle(Some(color), None, now);
     }
 
-    pub fn set_size(&mut self, size: Size, now: Duration) {
+    pub fn set_size(&mut self, size: Size, measure: &dyn TextMeasure, now: Duration) {
         self.styles.set_size(self.selected_tool().unwrap_or(self.tool), size);
-        self.restyle(None, Some(size), now);
+        self.restyle(None, Some((size, measure)), now);
     }
 
-    /// Changes the selected mark, or the series the next badge joins.
-    fn restyle(&mut self, color: Option<Color>, size: Option<Size>, now: Duration) {
+    /// Changes the selected mark, or the series the next badge joins. A text in another size can need another place.
+    fn restyle(&mut self, color: Option<Color>, size: Option<(Size, &dyn TextMeasure)>, now: Duration) {
         let is_typing = self.typing.is_some();
         let mut changed = if is_typing { self.view().clone() } else { self.document().clone() };
         match self.selection {
             Some(id) => {
-                changed.numbers.restyle(id, color, size);
+                changed.numbers.restyle(id, color, size.map(|(size, _)| size));
+                let (image, scale) = (Rect::from(changed.crop), changed.scale);
                 if let Some(mark) = changed.mark_mut(id) {
                     mark.color = color.unwrap_or(mark.color);
-                    mark.size = size.unwrap_or(mark.size);
+                    if let Some((size, measure)) = size {
+                        let start = self.typing.map(|t| t.start).or_else(|| mark.text_box(scale, measure));
+                        mark.size = size;
+                        if let Some(start) = start {
+                            mark.place_text(&start, &image, scale, measure);
+                        }
+                    }
                 }
             }
-            None if self.tool == Tool::Number => changed.numbers.restyle_current(color, size),
+            None if self.tool == Tool::Number => changed.numbers.restyle_current(color, size.map(|(size, _)| size)),
             None => return,
         }
         if is_typing {
@@ -368,17 +393,18 @@ impl Editor {
     /// A digit pressed on the canvas. Returns whether a badge was selected to receive it.
     pub fn type_digit(&mut self, digit: u32, now: Duration) -> bool {
         let Some(id) = self.selected_badge() else { return false };
-        let so_far = self
-            .digits
-            .filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE)
-            .map(|d| Digits { value: d.value * 10 + digit, last: now, ..d })
-            .filter(|d| d.value <= MAX_START);
+        let so_far = self.digits.filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE);
         if so_far.is_none() {
             self.finish_number();
         }
-        let digits = so_far.unwrap_or(Digits { id, value: digit, last: now });
-        self.digits = Some(digits);
-        self.type_number(digits.value, now);
+        let value = match so_far {
+            Some(d) if d.value * 10 + digit <= MAX_START => d.value * 10 + digit,
+            // The number would be too large.
+            Some(d) => d.value,
+            None => digit,
+        };
+        self.digits = Some(Digits { id, value, last: now });
+        self.type_number(value, now);
         true
     }
 
@@ -424,10 +450,7 @@ impl Editor {
     }
 
     pub fn pressed(&mut self, pointer: Pointer, measure: &dyn TextMeasure, now: Duration) {
-        // The last release got lost, for example because the screen was locked during a drag.
-        if self.gesture != Gesture::None {
-            self.settle(measure, now);
-        }
+        self.finish_gesture(measure, now);
         self.hover = Some(pointer);
         self.history.end_burst();
         self.digits = None;
@@ -510,12 +533,13 @@ impl Editor {
                 } else {
                     self.shape(*start, inside, shift, *id, points, measure)
                 };
-                self.draft = shape.map(|shape| self.with_mark(*id, shape));
+                self.draft = shape.map(|shape| self.with_mark(*id, shape, measure));
             }
             Gesture::Move { id, start, moved } => {
                 *moved |= start.distance(at) >= CLICK_DISTANCE * unit;
                 if *moved {
-                    self.draft = Some(self.with_moved(*id, at.x - start.x, at.y - start.y));
+                    // The place where the mark is held stays on the image, so that nothing gets lost outside it.
+                    self.draft = Some(self.with_moved(*id, inside.x - start.x, inside.y - start.y));
                 }
             }
             Gesture::Reshape { id, handle, start } => {
@@ -542,16 +566,10 @@ impl Editor {
     /// The document with one mark moved. Badges stay on the image, where a hidden one would still take a number.
     fn with_moved(&self, id: MarkId, dx: f32, dy: f32) -> Document {
         let mut doc = self.document().clone();
-        let (mut dx, mut dy) = (dx, dy);
-        if let Some(Label { center, .. }) = doc.numbers.get(id) {
-            // A crop can leave the middle of a badge just outside. It may stay there, but not go further.
-            let along =
-                |from: f32, by: f32, low: f32, high: f32| (from + by).clamp(low.min(from), high.max(from)) - from;
-            let area = Rect::from(doc.crop);
-            dx = along(center.x, dx, area.left, area.right);
-            dy = along(center.y, dy, area.top, area.bottom);
-        }
         doc.move_by(id, dx, dy);
+        if let Some(badge) = doc.numbers.get(id) {
+            doc.numbers.move_to(id, clamped(badge.center, &doc.crop));
+        }
         doc
     }
 
@@ -581,10 +599,13 @@ impl Editor {
         (!is_invisible(&shape)).then_some(shape)
     }
 
-    fn with_mark(&self, id: MarkId, shape: Shape) -> Document {
+    /// The document with a new mark. A text starts with its whole box on the image.
+    fn with_mark(&self, id: MarkId, shape: Shape, measure: &dyn TextMeasure) -> Document {
         let tool = hit_test::tool_for(&shape);
         let mut doc = self.document().clone();
-        doc.marks.push(Mark { id, shape, color: self.styles.color(tool), size: self.styles.size(tool) });
+        let mut mark = Mark { id, shape, color: self.styles.color(tool), size: self.styles.size(tool) };
+        mark.move_text_into(&doc.crop.into(), doc.scale, measure);
+        doc.marks.push(mark);
         doc
     }
 
@@ -612,7 +633,7 @@ impl Editor {
                 if moved {
                     self.commit_draft(None, now);
                 } else if matches!(self.tool, Tool::Text | Tool::Bubble) {
-                    self.edit_text(id);
+                    self.edit_text(id, measure);
                 }
             }
             Gesture::Reshape { .. } => {
@@ -627,16 +648,16 @@ impl Editor {
                 let font = self.styles.size(Tool::Text).font() * self.document().scale;
                 // The first letter appears where the person clicked.
                 let origin = start.offset(-font * TEXT_PADDING_RATIO, -font * (0.5 + TEXT_PADDING_RATIO));
-                self.draft = Some(self.with_mark(id, Shape::Text { origin, text: String::new() }));
-                self.start_typing(id);
+                self.draft = Some(self.with_mark(id, Shape::Text { origin, text: String::new() }, measure));
+                self.start_typing(id, measure);
             }
             Tool::Bubble => {
                 if self.draft.is_none() {
                     let beside = self.beside(start, measure);
                     let shape = self.shape(start, beside, pointer.shift, id, &[], measure);
-                    self.draft = shape.map(|shape| self.with_mark(id, shape));
+                    self.draft = shape.map(|shape| self.with_mark(id, shape, measure));
                 }
-                self.start_typing(id);
+                self.start_typing(id, measure);
             }
             _ if self.draft.is_some() => {
                 self.commit_draft(None, now);
@@ -652,10 +673,7 @@ impl Editor {
         let doc = self.document();
         let away = 60.0 * doc.scale;
         let along = |tip: f32, away: f32, half: f32, low: f32, high: f32| {
-            let (low, high) = (low + half, high - half);
-            let at = if (low..=high).contains(&(tip + away)) { tip + away } else { tip - away };
-            // Not `clamp`, because the image can be smaller than the box.
-            at.min(high).max(low)
+            if (low + half..=high - half).contains(&(tip + away)) { tip + away } else { tip - away }
         };
         let corner = self.centred_box(Point::default(), measure);
         let area = Rect::from(doc.crop);
@@ -676,7 +694,7 @@ impl Editor {
             && self.typing.is_none()
             && let Some(id) = self.target(pointer.at, pointer.unit, measure)
         {
-            self.edit_text(id);
+            self.edit_text(id, measure);
         }
     }
 
@@ -687,33 +705,36 @@ impl Editor {
         self.typing.and_then(|t| self.view().mark(t.id))
     }
 
-    fn start_typing(&mut self, id: MarkId) {
+    fn start_typing(&mut self, id: MarkId, measure: &dyn TextMeasure) {
+        let doc = self.view();
+        let Some(start) = doc.mark(id).and_then(|m| m.text_box(doc.scale, measure)) else { return };
         self.gesture = Gesture::None;
-        self.typing = Some(Typing { id });
+        self.typing = Some(Typing { id, start });
         self.selection = Some(id);
     }
 
-    fn edit_text(&mut self, id: MarkId) {
+    fn edit_text(&mut self, id: MarkId, measure: &dyn TextMeasure) {
         let is_text =
             self.document().mark(id).is_some_and(|m| matches!(m.shape, Shape::Text { .. } | Shape::Bubble { .. }));
         if is_text {
             self.draft = Some(self.document().clone());
-            self.start_typing(id);
+            self.start_typing(id, measure);
         }
     }
 
-    pub fn set_text(&mut self, new: &str) {
-        let Some(Typing { id }) = self.typing else { return };
-        if let Some(Shape::Text { text, .. } | Shape::Bubble { text, .. }) =
-            self.draft.as_mut().and_then(|d| d.mark_mut(id)).map(|m| &mut m.shape)
-        {
+    pub fn set_text(&mut self, new: &str, measure: &dyn TextMeasure) {
+        let (Some(Typing { id, start }), Some(draft)) = (self.typing, &mut self.draft) else { return };
+        let (image, scale) = (Rect::from(draft.crop), draft.scale);
+        let Some(mark) = draft.mark_mut(id) else { return };
+        if let Shape::Text { text, .. } | Shape::Bubble { text, .. } = &mut mark.shape {
             new.clone_into(text);
         }
+        mark.place_text(&start, &image, scale, measure);
     }
 
     /// Keeps the typed text. A mark without any text disappears. Returns whether anything changed.
     pub fn finish_text(&mut self, now: Duration) -> bool {
-        let Some(Typing { id }) = self.typing.take() else { return false };
+        let Some(Typing { id, .. }) = self.typing.take() else { return false };
         if let Some(draft) = &mut self.draft
             && draft.mark(id).is_some_and(Mark::is_empty_text)
         {
@@ -731,7 +752,16 @@ impl Editor {
     }
 
     fn press_crop(&mut self, pointer: Pointer) {
+        let part = self.crop_part(pointer);
+        self.gesture = Gesture::Crop { start: pointer.at, before: self.crop_frame, part };
+    }
+
+    /// What a press takes hold of while cropping.
+    fn crop_part(&self, pointer: Pointer) -> CropPart {
         let frame = Rect::from(self.crop_frame);
+        if !self.has_open_crop() && frame.inflate(-BORDER * pointer.unit).contains(pointer.at) {
+            return CropPart::New;
+        }
         let reach = HANDLE_DISTANCE * pointer.unit;
         let corner = Edge::ALL
             .into_iter()
@@ -739,12 +769,11 @@ impl Editor {
             .filter(|(_, distance)| *distance <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(e, _)| e);
-        let part = match corner.or_else(|| side_at(&frame, pointer.at, reach)) {
+        match corner.or_else(|| side_at(&frame, pointer.at, reach)) {
             Some(edge) => CropPart::Edge(edge),
             None if frame.contains(pointer.at) && self.has_open_crop() => CropPart::Inside,
             None => CropPart::New,
-        };
-        self.gesture = Gesture::Crop { start: pointer.at, before: self.crop_frame, part };
+        }
     }
 
     pub fn apply_crop(&mut self, measure: &dyn TextMeasure, now: Duration) {
@@ -830,18 +859,23 @@ impl Editor {
         self.selection = None;
     }
 
-    pub fn duplicate(&mut self, now: Duration) {
+    pub fn duplicate(&mut self, measure: &dyn TextMeasure, now: Duration) {
         let Some(id) = self.selection.filter(|_| self.draft.is_none()) else { return };
         let mut doc = self.document().clone();
-        let shift = 12.0 * doc.scale;
+        let image = Rect::from(doc.crop);
+        // Less on a small image, where it could lead past the edge either way.
+        let shift = (12.0 * doc.scale).min(image.width().min(image.height()) / 4.0);
+        // To the right and down, or back when hardly anything of the copy would be left on the image.
+        let along = |low: f32, high: f32| if low + 2.0 * shift > high { -shift } else { shift };
         self.last_id += 1;
         let copy = self.last_id;
-        if let Some(badge) = doc.numbers.get(id) {
-            let center = clamped(badge.center.offset(shift, shift), &doc.crop);
-            doc.numbers.add(Badge { id: copy, center }, badge.color, badge.size);
+        if let Some(Label { center, color, size, .. }) = doc.numbers.get(id) {
+            let beside = center.offset(along(center.x, image.right), along(center.y, image.bottom));
+            doc.numbers.add(Badge { id: copy, center: clamped(beside, &doc.crop) }, color, size);
         } else if let Some(mark) = doc.mark(id).cloned() {
+            let bounds = mark.painted_bounds(doc.scale, measure);
             let mut mark = Mark { id: copy, ..mark };
-            mark.offset(shift, shift);
+            mark.offset(along(bounds.left, image.right), along(bounds.top, image.bottom));
             doc.marks.push(mark);
         }
         if self.history.commit(doc, None, now) {
@@ -892,11 +926,10 @@ impl Editor {
         match self.tool {
             Tool::Resize => return Cursor::Default,
             Tool::Crop => {
-                let frame = Rect::from(self.crop_frame);
-                return match side_at(&frame, pointer.at, HANDLE_DISTANCE * pointer.unit) {
-                    Some(edge) => Cursor::Resize(edge),
-                    None if frame.contains(pointer.at) && self.has_open_crop() => Cursor::Move,
-                    None => Cursor::Cross,
+                return match self.crop_part(pointer) {
+                    CropPart::Edge(edge) => Cursor::Resize(edge),
+                    CropPart::Inside => Cursor::Move,
+                    CropPart::New => Cursor::Cross,
                 };
             }
             _ => {}

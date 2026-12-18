@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ use windows_canvas::is_device_lost;
 use crate::{
     KeyOwner, Tray, autostart,
     capture::{self, Frozen, Picture},
-    clipboard,
+    clipboard::{self, Failure},
     editor::{EditorWindow, Message},
     folders::{self, Folders},
     host::{Event, Host},
@@ -45,6 +45,10 @@ use crate::{
 
 /// Another program can hold a shortcut for a moment while Windows starts.
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+/// When to look once more whether the taskbar has the icon. It can be busy for longer than it takes to sign in.
+const SLOW_TASKBAR: Duration = Duration::from_secs(60);
+/// How often to try a shortcut that another program holds. Windows does not tell when it becomes free.
+const NEXT_TRY: Duration = Duration::from_secs(5);
 /// The chosen row of the menu fades out, and must not be in the picture. Windows shows it for about a third of a
 /// second after the click.
 const TRAY_FADE: Duration = Duration::from_millis(500);
@@ -53,12 +57,13 @@ const TRAY_FADE: Duration = Duration::from_millis(500);
 const LIST_CHECK: Duration = Duration::from_millis(25);
 const LIST_CLOSES: Duration = Duration::from_secs(2);
 const LIST_FADE: Duration = Duration::from_millis(200);
-/// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
+/// How long saves may go on when the program has to stop. Windows ends a program that takes five seconds.
 const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long nothing has to be captured or closed before the program gives memory back.
 const IDLE: Duration = Duration::from_secs(3);
-/// How long the person gets to press Print Screen before the advice to sign out.
-const KEY_TEST: Duration = Duration::from_secs(10);
+
+/// Two presses of one shortcut closer together than this, in milliseconds, come from a worn key and not from a person.
+const BOUNCE: u32 = 60;
 
 const PRINT_SCREEN: Shortcut = Shortcut::plain(vk::PRINT_SCREEN);
 
@@ -73,6 +78,8 @@ pub struct App {
     settings: RefCell<Settings>,
     /// Off when the file exists but cannot be read, because saving could destroy good settings.
     keeps_settings: bool,
+    /// The last attempt to save the settings failed.
+    settings_failed: Cell<bool>,
     folders: Folders,
     renderer: RefCell<Rc<Renderer>>,
     hotkeys: RefCell<Hotkeys>,
@@ -89,16 +96,20 @@ pub struct App {
     last_editor: Cell<u64>,
     /// The last editor that opened.
     last_opened: Cell<u64>,
-    /// What to tell in an editor that is about to open.
-    early: RefCell<Option<(u64, Message)>>,
+    /// How copying and saving went, for an editor that is about to open.
+    early: RefCell<Option<(u64, Outcome)>>,
     preferences: RefCell<Option<Rc<Preferences>>>,
     welcome: RefCell<Option<Rc<Welcome>>>,
     about: RefCell<Option<Rc<About>>>,
+    /// When a shortcut was last pressed, and which one.
+    last_press: Cell<Option<(i32, u32)>>,
     /// How far taking Print Screen from the Snipping Tool has come.
     key_test: Cell<Option<KeyOwner>>,
     /// Quit was chosen, and goes on as soon as the last editor has closed.
     is_quitting: Cell<bool>,
     idle: Timer,
+    /// Runs as long as a shortcut does not work.
+    retry: Timer,
 }
 
 thread_local!(static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) });
@@ -136,6 +147,7 @@ pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn s
     // These windows use what the program is about to let go of.
     overlay::cancel();
     app.notices.hide();
+    app.host.stop_listening();
     app.finish_work(None);
     APP.set(None);
     Ok(result?)
@@ -144,13 +156,19 @@ pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn s
 /// Puts back what the program changed in Windows. The uninstaller asks for it.
 pub fn undo_windows_changes(launch: &Launch) {
     let Ok(folders) = Folders::new(launch.data_dir.as_deref()) else { return };
-    if let Loaded::Fine(mut settings) = Settings::load(&folders.settings)
-        && settings.took_print_screen
-        && print_screen::set_windows_has_it(true).is_ok()
-    {
-        settings.took_print_screen = false;
-        let _ = settings.save(&folders.settings);
+    let (Loaded::Fine(mut settings) | Loaded::Damaged { mut settings, .. }) = Settings::load(&folders.settings) else {
+        return;
+    };
+    // Without an answer there is nothing to undo, and no reason to leave a file behind.
+    if !settings.welcomed && !settings.took_print_screen {
+        return;
     }
+    if settings.took_print_screen && print_screen::set_windows_has_it(true).is_ok() {
+        settings.took_print_screen = false;
+    }
+    // The uninstaller also removes the start at sign-in, so the next installation has to ask about both again.
+    settings.welcomed = false;
+    let _ = settings.save(&folders.settings);
 }
 
 /// Asks Windows to start the program again when an installer stopped it to replace it.
@@ -181,6 +199,7 @@ impl App {
         let app = Self {
             settings: RefCell::new(settings),
             keeps_settings,
+            settings_failed: Cell::new(false),
             folders,
             renderer: RefCell::new(Rc::new(Renderer::new()?)),
             hotkeys: RefCell::new(Hotkeys::new(host.window())),
@@ -197,12 +216,15 @@ impl App {
             preferences: RefCell::default(),
             welcome: RefCell::default(),
             about: RefCell::default(),
+            last_press: Cell::new(None),
             key_test: Cell::new(None),
             is_quitting: Cell::new(false),
             idle: Timer::default(),
+            retry: Timer::default(),
         };
         if let Some(text) = problem {
-            app.notices.show(Notice { text, is_error: true, ..Notice::default() });
+            // Not at once: Slint makes the tray icon when the first window opens, and gives up when it has no picture.
+            app.complain(&text);
         }
         Ok(app)
     }
@@ -212,8 +234,13 @@ impl App {
         self.apply_shortcuts();
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.retry_shortcuts()));
+            Timer::single_shot(pause, tray::add_if_missing);
         }
-        autostart::repair();
+        Timer::single_shot(SLOW_TASKBAR, tray::add_if_missing);
+        // The entry starts the copy without a folder of its own.
+        if launch.data_dir.is_none() {
+            autostart::repair(launch.is_by_hand());
+        }
         match launch.command {
             Some(command) => later(move || with(|app| app.obey(command))),
             None if launch.autostart => {
@@ -221,7 +248,7 @@ impl App {
                 let after_retries = RETRIES[1] + Duration::from_millis(100);
                 Timer::single_shot(after_retries, || {
                     with(|app| {
-                        app.tell_about_trouble();
+                        app.tell_about_trouble(true);
                     });
                 });
             }
@@ -234,7 +261,17 @@ impl App {
         tray.on_capture(|| from_tray(Action::Capture));
         tray.on_capture_window(|| from_tray(Action::CaptureWindow));
         tray.on_capture_screen(|| from_tray(Action::CaptureScreen));
-        tray.on_open_folder(|| later(|| with(|app| app.open_folder())));
+        tray.on_open_folder(|| {
+            later(|| {
+                with(|app| {
+                    app.open_folder(|app, opened| {
+                        if !opened {
+                            app.complain(&format!("{} could not be opened.", app.screenshots_folder().display()));
+                        }
+                    });
+                });
+            });
+        });
         tray.on_preferences(|| later(|| with(|app| app.obey(Command::Preferences))));
         tray.on_about(|| later(|| with(|app| app.open_about())));
         tray.on_quit(|| later(|| with(|app| app.obey(Command::Quit))));
@@ -253,11 +290,17 @@ impl App {
             return;
         }
         let (settings, path) = (self.settings(), self.folders.settings.clone());
-        self.worker.run(move || {
-            if let Err(error) = settings.save(&path) {
-                tracing::error!(%error, "cannot save the settings");
-            }
-        });
+        run_on(
+            &self.worker,
+            move || settings.save(&path).inspect_err(|error| tracing::error!(%error, "cannot save the settings")),
+            |app, saved| {
+                // Settings change often, and one message is enough until saving works again.
+                let failed_before = app.settings_failed.replace(saved.is_err());
+                if saved.is_err() && !failed_before {
+                    app.complain("The settings could not be saved. Changes are lost when Cap closes.");
+                }
+            },
+        );
     }
 
     /// Registers the shortcuts from the settings with Windows. While a new one is being recorded, that has to wait.
@@ -267,11 +310,23 @@ impl App {
         }
         let shortcuts = self.settings.borrow().shortcuts.clone();
         self.hotkeys.borrow_mut().apply(&shortcuts);
-        tray::update(&self.tray, &shortcuts, &self.hotkeys.borrow());
         for editor in self.editors.borrow().iter() {
             editor.show_shortcuts(&shortcuts);
         }
+        self.show_shortcuts();
+    }
+
+    /// Shows in the tray and in the open windows which shortcuts work, and keeps trying the others.
+    fn show_shortcuts(&self) {
+        let has_trouble = self.hotkeys.borrow().has_trouble();
+        tray::update(&self.tray, |action| self.working_keys(action), has_trouble);
         self.refresh_windows();
+        if has_trouble {
+            self.retry.start(TimerMode::Repeated, NEXT_TRY, || with(|app| app.retry_shortcuts()));
+            wake();
+        } else {
+            self.retry.stop();
+        }
     }
 
     /// Lets the person press any keys in Preferences, until `stop_recording`.
@@ -294,32 +349,55 @@ impl App {
         self.hotkeys.borrow().trouble(action)
     }
 
+    /// The keys that start a capture from any program. `None` when there are none, or when they do not reach this one.
+    pub fn working_keys(&self, action: Action) -> Option<String> {
+        let shortcut = self.settings.borrow().shortcuts.get(action)?;
+        // Windows accepts the registration of Print Screen also while it keeps the key.
+        let is_lost = shortcut == PRINT_SCREEN && self.key_owner() == KeyOwner::Windows;
+        (!is_lost && self.trouble(action).is_none()).then(|| keys::label(&shortcut))
+    }
+
     /// Another program may have let go of a shortcut.
-    pub fn retry_shortcuts(&self) {
-        let has_trouble = self.hotkeys.borrow().has_trouble();
-        if has_trouble {
-            self.apply_shortcuts();
+    fn retry_shortcuts(&self) {
+        let shortcuts = self.settings.borrow().shortcuts.clone();
+        let is_better = self.hotkeys.borrow_mut().retry(&shortcuts);
+        if is_better {
+            self.show_shortcuts();
         }
+    }
+
+    /// Looks again which shortcuts work, after something outside the program may have changed that.
+    pub fn check_shortcuts(&self) {
+        self.retry_shortcuts();
+        self.show_shortcuts();
     }
 
     // Events
 
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Hotkey(id) => self.handle_hotkey(id),
+            Event::Hotkey(id, at) => self.handle_hotkey(id, at),
             Event::Command(command) => later(move || with(|app| app.obey(command))),
-            Event::TaskbarCreated => self.retry_shortcuts(),
+            // Windows also sends this when the scale of the main monitor changes, and then the icon has another size.
+            Event::TaskbarCreated => self.check_shortcuts(),
             // Nobody can see what they choose on the lock screen.
             Event::Locked => overlay::cancel(),
-            Event::Unlocked => self.retry_shortcuts(),
-            Event::SessionEnds => {
-                self.finish_work(Some(LAST_SAVES));
+            Event::Unlocked => {
+                self.check_shortcuts();
+                tray::add_if_missing();
+            }
+            Event::MustStop => {
+                self.save_everything();
                 let _ = slint::quit_event_loop();
             }
         }
     }
 
-    fn handle_hotkey(self: &Rc<Self>, id: i32) {
+    fn handle_hotkey(self: &Rc<Self>, id: i32, at: u32) {
+        let before = self.last_press.replace(Some((id, at)));
+        if before.is_some_and(|(last, before)| last == id && at.wrapping_sub(before) < BOUNCE) {
+            return;
+        }
         let (recorded, action) = {
             let hotkeys = self.hotkeys.borrow();
             (hotkeys.recorded(id), hotkeys.action(id))
@@ -330,11 +408,14 @@ impl App {
                 preferences.recorded(shortcut);
             }
         } else if let Some(action) = action {
-            let is_test = matches!(self.key_test.get(), Some(KeyOwner::Testing | KeyOwner::NeedsSignOut));
-            if is_test && self.settings.borrow().shortcuts.get(action) == Some(PRINT_SCREEN) {
+            let is_test = self.key_test.get() == Some(KeyOwner::Testing)
+                && self.settings.borrow().shortcuts.get(action) == Some(PRINT_SCREEN);
+            if is_test {
                 self.key_test.set(Some(KeyOwner::Works));
                 self.refresh_windows();
-            } else {
+            }
+            // In another program, the person wants a picture and not an answer.
+            if !is_test || !windowing::is_in_front() {
                 self.capture(action);
             }
         }
@@ -357,6 +438,7 @@ impl App {
 
     /// Starts one of the four captures. Safe to call from a window procedure.
     pub fn capture(self: &Rc<Self>, action: Action) {
+        self.keep_running();
         if overlay::is_open() {
             if action == Action::Capture {
                 overlay::shortcut_again();
@@ -385,17 +467,21 @@ impl App {
             Some(keys) => format!("Drag an area, click a window, or press {keys} again for the full screen."),
             None => "Drag an area or click a window.".to_owned(),
         };
-        let renderer = self.renderer.borrow().clone();
-        let opened = overlay::open(&renderer, frozen, &hint, |chosen| {
-            let Some(app) = app() else { return };
-            if let Some((frozen, choice)) = chosen {
-                app.deliver(frozen.cut(&choice));
-            }
-            app.free_memory_when_idle();
+        let opens_editor = self.settings.borrow().after_capture.open_editor;
+        let mut frozen = Some(frozen);
+        let opened = self.draw(|renderer| {
+            // A first attempt uses the picture up.
+            let frozen = frozen.take().map_or_else(Frozen::take, Ok)?;
+            overlay::open(renderer, frozen, &hint, opens_editor, |chosen| {
+                let Some(app) = app() else { return };
+                if let Some((frozen, choice)) = chosen {
+                    app.deliver(frozen.cut(&choice));
+                }
+                app.free_memory_when_idle();
+            })
         });
         if let Err(error) = opened {
             tracing::error!(%error, "cannot show the overlay");
-            self.recover(&error);
             self.complain("The screen could not be frozen. Try again.");
         }
     }
@@ -413,13 +499,12 @@ impl App {
         self.worker.run(move || {
             let Picture { image, scale, .. } = &*capture.picture;
             let png = png::encode(image, *scale);
-            let copied = after.copy.then(|| clipboard::copy(owner, image, &png, *scale).map_err(|e| e.to_string()));
+            let copied = after.copy.then(|| clipboard::copy(owner, &capture.picture, image, &png, *scale));
             let file = capture.file.clone();
-            let report =
-                move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }.message(), editor));
+            let report = move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }, editor));
             match folder {
                 Some(folder) => {
-                    files.run(move || report(Some(file.save(&folder, &png).map_err(|e| reason(&e)))));
+                    files.run(move || report(Some(file.save_first(&folder, &png).map_err(|e| reason(&e)))));
                 }
                 None => report(None),
             }
@@ -427,29 +512,27 @@ impl App {
     }
 
     /// Tells how copying and saving a new capture went, in its editor if it has one.
-    fn report(self: &Rc<Self>, capture: Capture, message: Message, editor: Option<u64>) {
-        if message.is_error {
-            tracing::warn!("a new capture could not be copied or saved");
-        }
+    fn report(self: &Rc<Self>, capture: Capture, outcome: Outcome, editor: Option<u64>) {
+        let Message { text, is_error, .. } = outcome.message();
         if let Some(id) = editor {
             if let Some(editor) = self.editor(id) {
-                return editor.tell(message);
+                return editor.delivered(&outcome);
             }
             if id > self.last_opened.get() {
-                self.early.replace(Some((id, message)));
+                self.early.replace(Some((id, outcome)));
                 return;
             }
             // The editor has closed already, and then only an error still matters.
-            if !message.is_error {
+            if !is_error {
                 return;
             }
         }
-        let Message { text, is_error, .. } = message;
         let picture = (!is_error).then(|| self.draw(|r| thumbnail(r, &capture.picture.image)).ok()).flatten();
         self.free_memory_when_idle();
         let edit = move || {
             with(|app| {
-                app.open_editor(capture);
+                let id = app.open_editor(capture);
+                app.early.replace(Some((id, outcome)));
             });
         };
         self.notices.show(Notice {
@@ -473,23 +556,33 @@ impl App {
         if !self.settings.borrow().welcomed {
             return self.open_welcome();
         }
-        if self.tell_about_trouble() {
+        if self.tell_about_trouble(false) {
             return;
         }
-        let text = match self.settings.borrow().shortcuts.get(Action::Capture).map(|s| keys::label(&s)) {
+        let text = match self.working_keys(Action::Capture) {
             Some(keys) => format!("Cap is ready. Press {keys} to capture."),
             None => "Cap is ready. Click its icon next to the clock to capture.".to_owned(),
         };
         self.notices.show(Notice { text, ..Notice::default() });
     }
 
-    /// Returns whether there was something to tell.
-    fn tell_about_trouble(&self) -> bool {
-        let shortcuts = self.settings.borrow().shortcuts.clone();
-        let trouble = Action::CAPTURES.into_iter().find_map(|action| {
-            let trouble = self.trouble(action)?;
-            Some(explain(trouble, &shortcuts.get(action)?))
-        });
+    /// Tells why a shortcut does not work, if one does not. Returns whether a message is open.
+    fn tell_about_trouble(&self, at_sign_in: bool) -> bool {
+        // A message about damaged settings appears only once, while the others come back at the next start.
+        if self.notices.is_open() {
+            return true;
+        }
+        let Settings { shortcuts, took_print_screen, .. } = self.settings();
+        // Who left the key with Windows does not need to hear that at every sign-in.
+        let is_lost = self.key_owner() == KeyOwner::Windows && (took_print_screen || !at_sign_in);
+        let trouble = if is_lost {
+            Some("Print Screen opens the Windows Snipping Tool instead of Cap.".to_owned())
+        } else {
+            Action::CAPTURES.into_iter().find_map(|action| {
+                let trouble = self.trouble(action)?;
+                Some(explain(trouble, &shortcuts.get(action)?))
+            })
+        };
         let Some(text) = trouble else { return false };
         let open = || with(|app| app.open_preferences(Tab::Shortcuts));
         let action = Some(Offer { label: "Preferences", act: Box::new(open) });
@@ -498,6 +591,7 @@ impl App {
     }
 
     pub fn open_preferences(&self, tab: Tab) {
+        self.keep_running();
         let open = self.preferences.borrow().clone();
         match open {
             Some(preferences) => preferences.show(tab),
@@ -534,9 +628,15 @@ impl App {
 
     /// Lets go of a window that is closing. Slint still uses it while it handles the click.
     pub fn forget_preferences(&self) {
-        let closed = self.preferences.take();
-        later(move || drop(closed));
         self.key_test.set(None);
+        if let Some(preferences) = self.preferences.take() {
+            preferences.close();
+            later(move || drop(preferences));
+        }
+    }
+
+    pub fn preferences(&self) -> Option<Rc<Preferences>> {
+        self.preferences.borrow().clone()
     }
 
     pub fn forget_welcome(&self) {
@@ -571,12 +671,15 @@ impl App {
 
     /// Who gets Print Screen, as far as it matters for the current shortcuts.
     pub fn key_owner(&self) -> KeyOwner {
-        if let Some(state) = self.key_test.get() {
-            return state;
-        }
         let shortcuts = &self.settings.borrow().shortcuts;
-        let wants_it = Action::CAPTURES.into_iter().any(|action| shortcuts.get(action) == Some(PRINT_SCREEN));
-        if wants_it && print_screen::windows_has_it() { KeyOwner::Windows } else { KeyOwner::Cap }
+        let user = Action::CAPTURES.into_iter().find(|action| shortcuts.get(*action) == Some(PRINT_SCREEN));
+        match (user, self.key_test.get()) {
+            (None, _) => KeyOwner::Cap,
+            // While another program holds the key, the message about that says what to do.
+            (Some(action), Some(state)) if self.trouble(action).is_none() => state,
+            _ if print_screen::windows_has_it() => KeyOwner::Windows,
+            _ => KeyOwner::Cap,
+        }
     }
 
     /// Takes Print Screen from the Snipping Tool. Only a click on a button that says so leads here.
@@ -592,14 +695,6 @@ impl App {
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.apply_shortcuts()));
         }
-        Timer::single_shot(KEY_TEST, || {
-            with(|app| {
-                if app.key_test.get() == Some(KeyOwner::Testing) {
-                    app.key_test.set(Some(KeyOwner::NeedsSignOut));
-                    app.refresh_windows();
-                }
-            });
-        });
     }
 
     pub fn give_print_screen_back(&self) -> windows::core::Result<()> {
@@ -608,12 +703,6 @@ impl App {
         self.change_settings(|s| s.took_print_screen = false);
         self.apply_shortcuts();
         Ok(())
-    }
-
-    pub fn open_keyboard_settings(&self) {
-        if folders::open(Path::new("ms-settings:easeofaccess-keyboard")).is_err() {
-            self.complain("The Windows settings could not be opened.");
-        }
     }
 
     // Editors
@@ -630,8 +719,8 @@ impl App {
                 let others = app.editors.borrow().len();
                 match EditorWindow::open(id, capture, others) {
                     Ok(editor) => {
-                        if let Some((_, message)) = app.early.borrow_mut().take_if(|(early, _)| *early == id) {
-                            editor.tell(message);
+                        if let Some((_, outcome)) = app.early.borrow_mut().take_if(|(early, _)| *early == id) {
+                            editor.delivered(&outcome);
                         }
                         app.editors.borrow_mut().push(editor);
                     }
@@ -662,7 +751,14 @@ impl App {
     fn go_on_quitting(&self) {
         let editors = self.editors.borrow().clone();
         if editors.is_empty() {
-            let _ = slint::quit_event_loop();
+            // The last saves can take a while, and nothing on the screen answers during that time.
+            let _ = self.tray.hide();
+            self.notices.hide();
+            self.forget_preferences();
+            self.forget_welcome();
+            self.forget_about();
+            // The event loop needs one more turn to take them off the screen.
+            later(|| drop(slint::quit_event_loop()));
             return;
         }
         // An editor that is leaving closes by itself, and then leads back here.
@@ -677,7 +773,15 @@ impl App {
         self.editors.borrow().iter().all(|editor| editor.can_close())
     }
 
-    /// Takes back Quit, because the person wants to keep an editor.
+    /// Saves the marks that exist nowhere else, because the program has to stop and cannot ask.
+    fn save_everything(&self) {
+        let editors = self.editors.borrow().clone();
+        editors.iter().filter(|editor| !editor.is_safe()).for_each(|editor| editor.save());
+        self.finish_work(Some(LAST_SAVES));
+    }
+
+    /// Takes back Quit, which an editor can still hold up, because the person wants to keep that editor or uses the
+    /// program again.
     pub fn keep_running(&self) {
         if self.is_quitting.take() {
             instance::stay(&self.instance);
@@ -753,8 +857,7 @@ impl App {
 
     /// The folder that Save uses.
     pub fn screenshots_folder(&self) -> PathBuf {
-        let chosen = self.settings.borrow().folder.clone();
-        chosen.or_else(|| folders::screenshots().ok()).unwrap_or_else(std::env::temp_dir)
+        self.settings.borrow().folder.clone().unwrap_or_else(folders::screenshots)
     }
 
     /// The file that a screenshot gets when it is saved for the first time.
@@ -762,35 +865,51 @@ impl App {
         self.screenshots_folder().join(filename::file_name(folders::now()))
     }
 
-    fn open_folder(&self) {
+    /// Opens the folder that Save uses, and then tells `done` whether that worked.
+    pub fn open_folder(&self, done: impl FnOnce(&Rc<Self>, bool) + Send + 'static) {
         let folder = self.screenshots_folder();
-        let opened = std::fs::create_dir_all(&folder).is_ok() && folders::open(&folder).is_ok();
-        if !opened {
-            self.complain(&format!("{} could not be opened.", folder.display()));
-        }
+        // A folder on a network can take long to answer. Once it has, opening it is quick, and needs the COM of this
+        // thread.
+        self.save_in_background(
+            move || std::fs::create_dir_all(&folder).map(|()| folder),
+            move |app, folder| done(app, folder.is_ok_and(|folder| folders::open(&folder).is_ok())),
+        );
     }
 }
 
-/// How copying and saving went. `None` means that the settings did not ask for it.
-struct Outcome {
-    copied: Option<std::result::Result<(), String>>,
-    saved: Option<std::result::Result<PathBuf, String>>,
+/// How copying and saving went. `None` means that nobody asked for it.
+pub struct Outcome {
+    pub copied: Option<std::result::Result<(), Failure>>,
+    /// The file, or what went wrong in words for the person.
+    pub saved: Option<std::result::Result<PathBuf, String>>,
 }
 
 impl Outcome {
+    /// Whether the picture is still only in this program.
+    pub fn went_nowhere(&self) -> bool {
+        !matches!(self.copied, Some(Ok(()))) && !matches!(self.saved, Some(Ok(_)))
+    }
+
     /// What to tell the person.
-    fn message(self) -> Message {
-        match (self.copied, self.saved) {
+    pub fn message(&self) -> Message {
+        match (&self.copied, &self.saved) {
             (Some(Err(_)), Some(Err(error))) => {
                 Message::error(format!("The screenshot could not be copied or saved. {error}"))
             }
-            (Some(Err(_)), _) => Message::error("Another app is using the clipboard, so nothing was copied."),
             (_, Some(Err(error))) => Message::error(format!("The screenshot could not be saved. {error}")),
             (copied, Some(Ok(path))) => {
-                let start = if copied.is_some() { "Copied, and saved" } else { "Saved" };
-                let text = format!("{start} to {}", folders::folder_name(&path));
-                Message { file: Some(path), ..Message::plain(text) }
+                let folder = folders::folder_name(path);
+                let message = match copied {
+                    None => Message::plain(format!("Saved to {folder}")),
+                    Some(Ok(())) => Message::plain(format!("Copied, and saved to {folder}")),
+                    Some(Err(_)) => Message::error(format!("Saved to {folder}, but not copied")),
+                };
+                Message { file: Some(path.clone()), ..message }
             }
+            (Some(Err(Failure::Busy)), None) => {
+                Message::error("Another app is using the clipboard, so nothing was copied.")
+            }
+            (Some(Err(Failure::Other)), None) => Message::error("The screenshot could not be copied."),
             (_, None) => Message::plain("Copied to the clipboard"),
         }
     }
@@ -834,5 +953,53 @@ fn leave_tray(action: Action, clicked: Instant) {
     }
     capture::leave_taskbar();
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
-    Timer::single_shot(pause, move || with(|app| app.capture(action)));
+    Timer::single_shot(pause, move || {
+        with(|app| {
+            // Only a second press of the shortcut takes the whole screen. A double click on the icon means one click.
+            if !overlay::is_open() {
+                app.capture(action);
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(copied: Option<std::result::Result<(), Failure>>, saved: Option<bool>) -> Outcome {
+        let saved = saved.map(|fine| {
+            let file = PathBuf::from(r"C:\Pictures\Screenshots\a.png");
+            if fine { Ok(file) } else { Err("The disk is full.".to_owned()) }
+        });
+        Outcome { copied, saved }
+    }
+
+    #[test]
+    fn a_message_tells_what_worked_and_what_did_not() {
+        let tell = |copied, saved| {
+            let message = outcome(copied, saved).message();
+            (message.text, message.is_error, message.file.is_some())
+        };
+        let text = |text: &str, is_error, has_file| (text.to_owned(), is_error, has_file);
+        assert_eq!(tell(Some(Ok(())), None), text("Copied to the clipboard", false, false));
+        assert_eq!(tell(Some(Ok(())), Some(true)), text("Copied, and saved to Screenshots", false, true));
+        assert_eq!(tell(None, Some(true)), text("Saved to Screenshots", false, true));
+        for failure in [Failure::Busy, Failure::Other] {
+            assert_eq!(tell(Some(Err(failure)), Some(true)), text("Saved to Screenshots, but not copied", true, true));
+            let (message, ..) = tell(Some(Err(failure)), None);
+            assert_eq!(message.contains("Another app"), failure == Failure::Busy, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_lost_only_when_nothing_worked() {
+        let failed = || Some(Err(Failure::Busy));
+        for lost in [(failed(), None), (failed(), Some(false)), (None, Some(false))] {
+            assert!(outcome(lost.0, lost.1).went_nowhere(), "{lost:?}");
+        }
+        for kept in [(Some(Ok(())), None), (Some(Ok(())), Some(false)), (failed(), Some(true)), (None, Some(true))] {
+            assert!(!outcome(kept.0, kept.1).went_nowhere(), "{kept:?}");
+        }
+    }
 }

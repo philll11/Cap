@@ -1,5 +1,5 @@
-import { Button, CheckBox, Palette, ScrollView } from "std-widgets.slint";
-import { FocusRing, IconButton, Look, TabBar } from "parts.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { CheckBox, FocusRing, IconButton, Look, TabBar } from "parts.slint";
 import { KeyOwner, KeyOwnerCard } from "key-owner.slint";
 import { Question } from "question.slint";
 
@@ -49,6 +49,7 @@ component Recorder {
     callback start();
     callback stop();
 
+    forward-focus: scope;
     width: 40px + 15rem;
     height: 13px + 1.5rem;
     accessible-role: AccessibleRole.button;
@@ -96,7 +97,9 @@ component Recorder {
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if !root.shortcut.is-recording && (event.text == Key.Space || event.text == Key.Return) {
+            // A shortcut such as Ctrl + Enter ends the recording while its keys are still held.
+            let is-plain = !event.repeat && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift;
+            if !root.shortcut.is-recording && is-plain && (event.text == Key.Space || event.text == Key.Return) {
                 root.start();
                 return EventResult.accept;
             }
@@ -157,7 +160,6 @@ export component PreferencesWindow inherits Window {
     callback dismiss(index: int);
     callback reset-all();
     callback take-key();
-    callback open-windows-settings();
 
     in-out property <bool> asks-to-reset;
 
@@ -187,129 +189,144 @@ export component PreferencesWindow inherits Window {
             background: Look.divider;
         }
 
-        if root.tab == 0: VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
-                alignment: LayoutAlignment.start;
+        if root.tab == 0: ScrollView {
+                vertical-stretch: 1;
 
-                CheckBox {
-                    text: "Start when I sign in to Windows";
-                    checked: root.starts-at-sign-in;
-                    toggled => {
-                        root.change-start(self.checked);
-                        self.checked = root.starts-at-sign-in;
-                    }
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                Heading {
-                    text: "After a capture";
-                }
-
-                editor-box := CheckBox {
-                    text: "Open the editor";
-                    checked: root.opens-editor;
-                    toggled => {
-                        root.change-after-capture(self.checked, copy-box.checked, save-box.checked);
-                    }
-                }
-
-                copy-box := CheckBox {
-                    text: "Copy to the clipboard";
-                    checked: root.copies;
-                    toggled => {
-                        root.change-after-capture(editor-box.checked, self.checked, save-box.checked);
-                    }
-                }
-
-                save-box := CheckBox {
-                    text: "Save to the screenshots folder";
-                    checked: root.saves;
-                    toggled => {
-                        root.change-after-capture(editor-box.checked, copy-box.checked, self.checked);
-                    }
-                }
-
-                if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
-                    text: "Choose at least one, or a capture goes nowhere.";
-                    color: Look.error;
-                    accessible-live-region: polite;
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                Heading {
-                    text: "Screenshots folder";
-                }
-
-                Text {
-                    text: root.folder;
-                    overflow: TextOverflow.elide;
-                    color: Look.secondary;
-                }
-
-                HorizontalLayout {
-                    alignment: LayoutAlignment.start;
-                    spacing: 8px;
-
-                    Button {
-                        text: "Change...";
-                        clicked => {
-                            root.choose-folder();
-                        }
-                    }
-
-                    Button {
-                        text: "Open";
-                        clicked => {
-                            root.open-folder();
-                        }
-                    }
-
-                    if root.has-own-folder: Button {
-                        text: "Use the Windows folder";
-                        clicked => {
-                            root.reset-folder();
-                        }
-                    }
-                }
-
-                if root.general-error != "": Text {
-                    text: root.general-error;
-                    color: Look.error;
-                    wrap: TextWrap.word-wrap;
-                    accessible-live-region: polite;
-                }
-
-                if root.took-print-screen: VerticalLayout {
+                VerticalLayout {
+                    padding: 20px;
                     spacing: 10px;
+                    alignment: LayoutAlignment.start;
+
+                    CheckBox {
+                        text: "Start when I sign in to Windows";
+                        checked: root.starts-at-sign-in;
+                        toggled => {
+                            root.change-start(self.checked);
+                            self.checked = root.starts-at-sign-in;
+                        }
+                    }
 
                     Rectangle {
                         height: 8px;
                     }
 
                     Heading {
-                        text: "Print Screen key";
+                        text: "After a capture";
+                    }
+
+                    editor-box := CheckBox {
+                        text: "Open the editor";
+                        checked: root.opens-editor;
+                        toggled => {
+                            root.change-after-capture(self.checked, copy-box.checked, save-box.checked);
+                        }
+                    }
+
+                    copy-box := CheckBox {
+                        text: "Copy to the clipboard";
+                        checked: root.copies;
+                        toggled => {
+                            root.change-after-capture(editor-box.checked, self.checked, save-box.checked);
+                        }
+                    }
+
+                    save-box := CheckBox {
+                        text: "Save to the screenshots folder";
+                        checked: root.saves;
+                        toggled => {
+                            root.change-after-capture(editor-box.checked, copy-box.checked, self.checked);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        // Under the text of the switch.
+                        padding-left: 30px;
+
+                        Text {
+                            text: "The file shows the screen as it was captured. Save in the editor puts your marks in it.";
+                            wrap: TextWrap.word-wrap;
+                            color: Look.secondary;
+                        }
+                    }
+
+                    if !editor-box.checked && !copy-box.checked && !save-box.checked: Text {
+                        text: "Choose at least one, or a capture goes nowhere.";
+                        color: Look.error;
+                        accessible-live-region: polite;
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                    }
+
+                    Heading {
+                        text: "Screenshots folder";
                     }
 
                     Text {
-                        text: "Cap switched off the Windows setting that opens the Snipping Tool with this key.";
-                        wrap: TextWrap.word-wrap;
+                        text: root.folder;
+                        overflow: TextOverflow.elide;
                         color: Look.secondary;
                     }
 
                     HorizontalLayout {
                         alignment: LayoutAlignment.start;
+                        spacing: 8px;
 
                         Button {
-                            text: "Give Print Screen back to Windows";
+                            text: "Change...";
                             clicked => {
-                                root.give-back();
+                                root.choose-folder();
+                            }
+                        }
+
+                        Button {
+                            text: "Open";
+                            clicked => {
+                                root.open-folder();
+                            }
+                        }
+
+                        if root.has-own-folder: Button {
+                            text: "Use the default folder";
+                            clicked => {
+                                root.reset-folder();
+                            }
+                        }
+                    }
+
+                    if root.general-error != "": Text {
+                        text: root.general-error;
+                        color: Look.error;
+                        wrap: TextWrap.word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    if root.took-print-screen: VerticalLayout {
+                        spacing: 10px;
+
+                        Rectangle {
+                            height: 8px;
+                        }
+
+                        Heading {
+                            text: "Print Screen key";
+                        }
+
+                        Text {
+                            text: "Cap switched off the Windows setting that opens the Snipping Tool with this key.";
+                            wrap: TextWrap.word-wrap;
+                            color: Look.secondary;
+                        }
+
+                        HorizontalLayout {
+                            alignment: LayoutAlignment.start;
+
+                            Button {
+                                text: "Give Print Screen back to Windows";
+                                clicked => {
+                                    root.give-back();
+                                }
                             }
                         }
                     }
@@ -317,6 +334,14 @@ export component PreferencesWindow inherits Window {
             }
 
         if root.tab == 1: VerticalLayout {
+                property <bool> asks: root.asks-to-reset;
+                // The question had the keyboard.
+                changed asks => {
+                    if !self.asks {
+                        reset-all.focus();
+                    }
+                }
+
                 scroll := ScrollView {
                     vertical-stretch: 1;
 
@@ -332,15 +357,12 @@ export component PreferencesWindow inherits Window {
                             take => {
                                 root.take-key();
                             }
-                            open-settings => {
-                                root.open-windows-settings();
-                            }
                         }
 
                         for row[index] in root.rows: line := VerticalLayout {
-                            // Keeps the row with the keyboard in view.
                             property <bool> has-keys: recorder.has-focus || reset.shows-focus || remove.shows-focus;
-                            changed has-keys => {
+                            // Keeps the row with the keyboard in view, also when a message makes it taller.
+                            function reveal() {
                                 if self.has-keys {
                                     if -scroll.content-y > self.y {
                                         scroll.content-y = -self.y;
@@ -349,9 +371,15 @@ export component PreferencesWindow inherits Window {
                                     }
                                 }
                             }
+                            changed has-keys => {
+                                self.reveal();
+                            }
+                            changed height => {
+                                self.reveal();
+                            }
 
                             if row.heading != "": VerticalLayout {
-                                padding-top: index == 0 ? 0px : 20px;
+                                padding-top: index == 0 && root.key-owner == KeyOwner.cap ? 0px : 20px;
                                 padding-bottom: 8px;
 
                                 Heading {
@@ -396,6 +424,10 @@ export component PreferencesWindow inherits Window {
                                     icon: @image-url("icons/reset.svg");
                                     name: row.reset-tip;
                                     clicked => {
+                                        // This button, like the others of a row, can disappear with the keyboard.
+                                        if self.shows-focus {
+                                            recorder.focus();
+                                        }
                                         root.reset-row(index);
                                     }
                                 }
@@ -407,7 +439,11 @@ export component PreferencesWindow inherits Window {
                                     icon-side: 16px;
                                     icon: @image-url("icons/remove.svg");
                                     name: "Remove shortcut";
+                                    spoken-name: "Remove shortcut of " + row.name;
                                     clicked => {
+                                        if self.shows-focus {
+                                            recorder.focus();
+                                        }
                                         root.remove-row(index);
                                     }
                                 }
@@ -447,6 +483,9 @@ export component PreferencesWindow inherits Window {
                                 if row.offer != "": Button {
                                     text: row.offer;
                                     clicked => {
+                                        if self.has-focus {
+                                            recorder.focus();
+                                        }
                                         root.accept-offer(index);
                                     }
                                 }
@@ -454,6 +493,9 @@ export component PreferencesWindow inherits Window {
                                 if row.can-dismiss: Button {
                                     text: "Cancel";
                                     clicked => {
+                                        if self.has-focus {
+                                            recorder.focus();
+                                        }
                                         root.dismiss(index);
                                     }
                                 }
@@ -481,7 +523,7 @@ export component PreferencesWindow inherits Window {
                         color: Look.secondary;
                     }
 
-                    Button {
+                    reset-all := Button {
                         text: "Reset all shortcuts";
                         clicked => {
                             root.stop-recording();

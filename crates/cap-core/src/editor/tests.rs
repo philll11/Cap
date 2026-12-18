@@ -222,14 +222,14 @@ fn text_is_typed_kept_and_edited_again() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
     assert!(e.typing().is_some());
-    e.set_text("Hello");
+    e.set_text("Hello", M);
     assert!(!e.is_saved());
     click(&mut e, 500.0, 500.0);
     assert!(e.typing().is_none(), "a click outside only ends the text");
     assert_eq!(e.document().marks.len(), 1);
     click(&mut e, 110.0, 100.0);
     assert!(e.typing().is_some(), "a click with the Text tool opens the text again");
-    e.set_text("Bye");
+    e.set_text("Bye", M);
     e.finish_text(T0);
     e.undo();
     assert!(matches!(&e.document().marks[0].shape, Shape::Text { text, .. } if text == "Hello"));
@@ -239,7 +239,7 @@ fn text_is_typed_kept_and_edited_again() {
 fn empty_text_disappears_without_an_undo_step() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
-    e.set_text("  \n ");
+    e.set_text("  \n ", M);
     e.finish_text(T0);
     assert!(!has_marks(&e));
     assert!(!e.can_undo());
@@ -249,7 +249,7 @@ fn empty_text_disappears_without_an_undo_step() {
 fn a_bubble_points_at_the_press_and_types_at_the_release() {
     let mut e = editor(Tool::Bubble);
     drag(&mut e, (100.0, 400.0), (300.0, 200.0));
-    e.set_text("Look");
+    e.set_text("Look", M);
     e.finish_text(T0);
     let mark = &e.document().marks[0];
     let Shape::Bubble { tip, .. } = mark.shape else { panic!() };
@@ -261,7 +261,7 @@ fn a_bubble_points_at_the_press_and_types_at_the_release() {
 fn a_bubble_also_works_with_a_click() {
     let mut e = editor(Tool::Bubble);
     click(&mut e, 100.0, 400.0);
-    e.set_text("Look");
+    e.set_text("Look", M);
     e.finish_text(T0);
     assert_eq!(e.document().marks.len(), 1);
 }
@@ -312,7 +312,7 @@ fn escape_steps_back_one_level_at_a_time() {
 fn escape_keeps_typed_text() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
-    e.set_text("Kept");
+    e.set_text("Kept", M);
     assert_eq!(e.escape(T0), Escape::SteppedBack);
     assert_eq!(e.document().marks.len(), 1);
 }
@@ -321,7 +321,7 @@ fn escape_keeps_typed_text() {
 fn changing_the_tool_keeps_an_unfinished_text() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
-    e.set_text("Kept");
+    e.set_text("Kept", M);
     e.set_tool(Tool::Number, M, T0);
     assert_eq!(e.document().marks.len(), 1);
     assert!(e.typing().is_none());
@@ -345,7 +345,7 @@ fn a_duplicate_of_a_number_gets_the_next_number() {
     click(&mut e, 100.0, 100.0);
     click(&mut e, 200.0, 100.0);
     click(&mut e, 100.0, 100.0);
-    e.duplicate(T0);
+    e.duplicate(M, T0);
     assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (112.0, 3)]);
 }
 
@@ -387,7 +387,7 @@ fn a_click_near_the_crop_edge_changes_nothing() {
 fn redo_brings_back_text_that_undo_took_away() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
-    e.set_text("A long explanation");
+    e.set_text("A long explanation", M);
     e.undo();
     assert_eq!(text(&e), None);
     assert!(e.can_redo());
@@ -492,17 +492,20 @@ fn a_badge_dragged_off_the_image_leaves_no_gap() {
 }
 
 #[test]
-fn a_badge_that_a_crop_left_outside_moves_by_one_pixel() {
+fn a_badge_moves_to_the_edge_of_a_crop_and_survives_the_next_one() {
     let mut e = editor(Tool::Number);
-    click(&mut e, 190.0, 300.0);
     e.set_tool(Tool::Crop, M, T0);
     drag(&mut e, (200.0, 100.0), (900.0, 700.0));
     e.apply_crop(M, T0);
-    assert_eq!(numbers(&e), [(190.0, 1)]);
-    e.set_tool(Tool::Select, M, T0);
-    click(&mut e, 202.0, 300.0);
-    assert!(e.nudge(0.0, 1.0, T0));
-    assert_eq!(e.document().numbers.get(1).map(|l| l.center), Some(Point::new(190.0, 301.0)));
+    click(&mut e, 890.1, 300.0);
+    click(&mut e, 890.1, 300.0);
+    assert!(e.nudge(15.0, 1.0, T0));
+    assert_eq!(e.document().numbers.get(1).map(|l| l.center), Some(Point::new(900.0, 301.0)));
+    assert!(!e.nudge(1.0, 0.0, T0), "it is at the edge already");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (300.0, 200.0), (950.0, 600.0));
+    e.apply_crop(M, T0);
+    assert_eq!(numbers(&e), [(900.0, 1)]);
 }
 
 #[test]
@@ -579,7 +582,7 @@ fn retyping_the_number_a_badge_already_has_changes_nothing() {
 fn a_double_click_on_a_badge_does_not_open_the_text_below() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
-    e.set_text("Covered text");
+    e.set_text("Covered text", M);
     e.set_tool(Tool::Number, M, T0);
     click(&mut e, 130.0, 100.0);
     e.set_tool(Tool::Select, M, T0);
@@ -681,9 +684,9 @@ fn an_image_that_looks_the_same_counts_as_saved() {
     let mut e = editor(Tool::Text);
     click(&mut e, 100.0, 100.0);
     assert!(e.typing().is_some() && e.is_saved(), "an empty text");
-    e.set_text("a");
+    e.set_text("a", M);
     assert!(!e.is_saved(), "a text that is being typed");
-    e.set_text("");
+    e.set_text("", M);
     e.set_tool(Tool::Number, M, T0);
     e.type_number(5, T0);
     assert!(e.is_saved(), "another next number");
@@ -692,6 +695,11 @@ fn an_image_that_looks_the_same_counts_as_saved() {
     click(&mut e, 100.0, 100.0);
     e.delete(T0);
     assert!(e.is_saved(), "a number that was deleted again");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    assert!(!e.is_saved(), "a crop frame");
+    e.escape(T0);
+    assert!(e.is_saved(), "a crop frame that was taken back");
     e.set_tool(Tool::Crop, M, T0);
     drag(&mut e, (200.0, 200.0), (400.0, 400.0));
     e.apply_crop(M, T0);
@@ -748,7 +756,7 @@ fn a_cover_cannot_shrink_to_nothing() {
 #[test]
 fn the_whole_head_of_an_arrow_takes_a_click() {
     let mut e = editor(Tool::Arrow);
-    e.set_size(Size::Large, T0);
+    e.set_size(Size::Large, M, T0);
     drag(&mut e, (100.0, 100.0), (300.0, 100.0));
     e.set_tool(Tool::Select, M, T0);
     for (x, y, is_head) in [(270.0, 112.0, true), (270.0, 88.0, true), (290.0, 120.0, false), (250.0, 115.0, false)] {
@@ -771,4 +779,244 @@ fn redo_waits_while_a_crop_frame_is_drawn() {
     e.undo();
     e.redo();
     assert_eq!(numbers(&e), [(100.0, 1)]);
+}
+
+fn typed_box(e: &Editor) -> Rect {
+    e.typing().unwrap().text_box(e.view().scale, M).unwrap()
+}
+
+fn image(e: &Editor) -> Rect {
+    e.document().crop.into()
+}
+
+/// Whether the box lies on the image, except for rounding.
+fn is_inside(text: &Rect, image: &Rect) -> bool {
+    image.inflate(0.01).union(text) == image.inflate(0.01)
+}
+
+#[test]
+fn a_text_stays_on_the_image_while_it_fits() {
+    for tool in [Tool::Text, Tool::Bubble] {
+        for scale in [1.0, 2.5] {
+            for (x, y) in [(0.0, 0.0), (500.0, 1.0), (999.0, 400.0), (998.0, 799.0), (2.0, 795.0), (500.0, 400.0)] {
+                let mut e = editor_of(1000, 800, tool, scale);
+                click(&mut e, x, y);
+                assert!(is_inside(&typed_box(&e), &image(&e)), "{} at {x}, {y}", tool.name());
+                let empty = typed_box(&e);
+                for text in ["A", "A longer line", "A longer line\nand more", "One\nTwo\nThree\nFour"] {
+                    e.set_text(text, M);
+                    assert!(is_inside(&typed_box(&e), &image(&e)), "{} at {x}, {y}: {text}", tool.name());
+                }
+                e.set_text("", M);
+                assert_eq!(typed_box(&e), empty, "{} at {x}, {y}", tool.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_too_large_shows_its_beginning() {
+    let mut e = editor_of(200, 100, Tool::Text, 1.0);
+    click(&mut e, 150.0, 80.0);
+    e.set_text("A line that is wider than the image\n\n\n\n\n", M);
+    let text = typed_box(&e);
+    assert_eq!((text.left, text.top), (0.0, 0.0));
+}
+
+#[test]
+fn a_larger_text_stays_on_the_image() {
+    let mut e = editor(Tool::Text);
+    click(&mut e, 900.0, 780.0);
+    e.set_text("Twelve words", M);
+    let small = typed_box(&e);
+    e.set_size(Size::Large, M, T0);
+    assert!(is_inside(&typed_box(&e), &image(&e)), "while typing");
+    e.set_size(Size::Medium, M, T0);
+    assert_eq!(typed_box(&e), small);
+    e.finish_text(T0);
+    e.set_size(Size::Large, M, T0);
+    let text = e.document().marks[0].text_box(1.0, M).unwrap();
+    assert!(is_inside(&text, &image(&e)), "while selected: {text:?}");
+}
+
+#[test]
+fn a_text_placed_partly_outside_stays_there_when_it_is_opened() {
+    let mut e = editor(Tool::Text);
+    click(&mut e, 500.0, 400.0);
+    e.set_text("Some words", M);
+    e.finish_text(T0);
+    drag(&mut e, (510.0, 400.0), (960.3, 400.0));
+    let placed = e.document().clone();
+    click(&mut e, 970.0, 400.0);
+    let before = typed_box(&e);
+    assert!(before.right > 1000.0);
+    e.set_text("Some words", M);
+    assert_eq!(typed_box(&e), before);
+    e.set_text("Some more words", M);
+    let grown = typed_box(&e);
+    assert!((grown.right - before.right).abs() < 0.01 && grown.left < before.left, "{before:?} {grown:?}");
+    e.set_text("Some words", M);
+    e.finish_text(T0);
+    assert!(e.document() == &placed, "nothing was changed");
+}
+
+#[test]
+fn a_bubble_does_not_cover_what_it_points_at() {
+    // Clicks in the middle and near the right side, then drags to the left, the right, up and down.
+    for (from, to) in [
+        ((320.0, 200.0), None),
+        ((600.0, 200.0), None),
+        ((500.0, 200.0), Some((440.0, 200.0))),
+        ((300.0, 200.0), Some((360.0, 200.0))),
+        ((300.0, 300.0), Some((250.0, 240.0))),
+        ((300.0, 100.0), Some((300.0, 160.0))),
+    ] {
+        let mut e = editor_of(640, 400, Tool::Bubble, 1.0);
+        match to {
+            None => click(&mut e, from.0, from.1),
+            Some(to) => drag(&mut e, from, to),
+        }
+        for text in ["Click here", "Click here\nthen wait", "Click here\nthen wait\nfor it\nto end"] {
+            e.set_text(text, M);
+            let Shape::Bubble { tip, .. } = e.typing().unwrap().shape else { panic!() };
+            assert_eq!(tip, Point::new(from.0, from.1));
+            assert!(!typed_box(&e).contains(tip), "from {from:?} to {to:?}: {text}");
+            assert!(is_inside(&typed_box(&e), &image(&e)), "from {from:?} to {to:?}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_digit_too_many_leaves_the_number_as_it_is() {
+    let mut e = editor(Tool::Number);
+    click(&mut e, 100.0, 100.0);
+    click(&mut e, 200.0, 100.0);
+    click(&mut e, 100.0, 100.0);
+    for (n, digit) in [1, 0, 0, 0, 7].into_iter().enumerate() {
+        assert!(e.type_digit(digit, ms(n as u64 * 300)));
+    }
+    assert_eq!(numbers(&e), [(100.0, 100), (200.0, 101)]);
+    e.undo();
+    assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2)]);
+}
+
+#[test]
+fn a_mark_cannot_be_dragged_off_the_image() {
+    for to in [(1500.0, -400.0), (-300.0, 2000.0)] {
+        let mut e = editor(Tool::Rectangle);
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0));
+        e.set_tool(Tool::Select, M, T0);
+        drag(&mut e, (200.0, 150.0), to);
+        let held = Point::new(to.0.clamp(0.0, 1000.0), to.1.clamp(0.0, 800.0));
+        assert_eq!(rect(&e).center(), held);
+    }
+}
+
+#[test]
+fn copies_stay_on_the_image() {
+    let mut e = editor(Tool::Rectangle);
+    drag(&mut e, (900.0, 700.0), (960.0, 760.0));
+    for _ in 0..20 {
+        e.duplicate(M, T0);
+    }
+    assert_eq!(e.document().marks.len(), 21);
+    let seen = image(&e).inflate(-10.0);
+    let bounds = |m: &Mark| m.painted_bounds(1.0, M);
+    assert!(e.document().marks.iter().all(|m| bounds(m).overlaps(&seen)), "{:?}", e.document().marks);
+
+    let mut e = editor(Tool::Number);
+    click(&mut e, 1000.0, 800.0);
+    click(&mut e, 1000.0, 800.0);
+    e.duplicate(M, T0);
+    assert_eq!(numbers(&e), [(1000.0, 1), (988.0, 2)], "the copy does not hide the original");
+}
+
+#[test]
+fn copies_stay_on_a_small_image() {
+    for (width, height) in [(200, 4), (5, 200), (30, 30)] {
+        let (right, bottom) = (width as f32, height as f32);
+        for start in [0.0, 0.3, 0.6] {
+            let mut e = editor_of(width, height, Tool::Obfuscate, 2.5);
+            let along = |share: f32| at(right * share, bottom * share, 0.01);
+            e.pressed(along(start), M, T0);
+            e.moved(along(start + 0.3), M);
+            e.released(along(start + 0.3), M, T0);
+            e.set_tool(Tool::Select, M, T0);
+            e.pressed(along(start + 0.1), M, T0);
+            e.released(along(start + 0.1), M, T0);
+            e.duplicate(M, T0);
+            let [_, copy] = &e.document().marks[..] else { panic!("no copy on {width} x {height} from {start}") };
+            assert!(copy.painted_bounds(2.5, M).overlaps(&image(&e)), "{width} x {height} from {start}: {copy:?}");
+        }
+    }
+}
+
+#[test]
+fn the_first_crop_frame_can_start_close_to_the_edge() {
+    for unit in [0.5, 1.0, 2.5] {
+        for (from, to, kept) in [
+            ((9.0, 9.0), (300.0, 200.0), PxRect::new(9, 9, 300, 200)),
+            ((200.0, 8.0), (300.0, 200.0), PxRect::new(200, 8, 300, 200)),
+            ((992.0, 791.0), (500.0, 400.0), PxRect::new(500, 400, 992, 791)),
+        ] {
+            let mut e = editor(Tool::Crop);
+            assert_eq!(e.cursor(at(from.0, from.1, unit), M), Cursor::Cross);
+            e.pressed(at(from.0, from.1, unit), M, T0);
+            e.released(at(to.0, to.1, unit), M, T0);
+            assert_eq!(e.crop_frame(), Some(kept), "unit {unit}");
+        }
+    }
+}
+
+#[test]
+fn the_edges_of_the_image_and_of_a_crop_frame_can_be_dragged() {
+    for start in [(0.5, 300.0), (-8.0, 300.0)] {
+        let mut e = editor(Tool::Crop);
+        assert_eq!(e.cursor(pointer(start.0, start.1), M), Cursor::Resize(Edge { x: -1, y: 0 }));
+        drag(&mut e, start, (start.0 + 100.0, 300.0));
+        assert_eq!(e.crop_frame(), Some(PxRect::new(100, 0, 1000, 800)));
+        // With a frame, its edges are easier to take hold of.
+        assert_eq!(e.cursor(pointer(108.0, 300.0), M), Cursor::Resize(Edge { x: -1, y: 0 }));
+        drag(&mut e, (108.0, 300.0), (208.0, 300.0));
+        assert_eq!(e.crop_frame(), Some(PxRect::new(200, 0, 1000, 800)));
+    }
+}
+
+#[test]
+fn a_drag_that_was_ended_does_not_follow_the_pointer() {
+    let mut e = editor(Tool::Obfuscate);
+    e.pressed(pointer(100.0, 100.0), M, T0);
+    e.moved(pointer(200.0, 150.0), M);
+    e.finish_gesture(M, T0);
+    e.moved(pointer(500.0, 350.0), M);
+    // The release can still arrive.
+    e.released(pointer(500.0, 350.0), M, T0);
+    assert_eq!(rect(&e), Rect { left: 100.0, top: 100.0, right: 200.0, bottom: 150.0 });
+    assert_eq!(e.document().marks.len(), 1);
+}
+
+#[test]
+fn ending_a_drag_leaves_a_text_open() {
+    let mut e = editor(Tool::Text);
+    click(&mut e, 100.0, 100.0);
+    e.set_text("Not finished", M);
+    e.finish_gesture(M, T0);
+    assert!(e.typing().is_some());
+}
+
+#[test]
+fn an_abandoned_drag_leaves_nothing_behind() {
+    for tool in [Tool::Number, Tool::Text, Tool::Arrow] {
+        let mut e = editor(tool);
+        e.pressed(pointer(100.0, 100.0), M, T0);
+        e.moved(pointer(130.0, 100.0), M);
+        e.abandon_gesture();
+        e.released(pointer(130.0, 100.0), M, T0);
+        assert!(!has_marks(&e) && e.typing().is_none() && !e.can_undo(), "{}", tool.name());
+    }
+    let mut e = editor(Tool::Text);
+    click(&mut e, 100.0, 100.0);
+    e.set_text("Not finished", M);
+    e.abandon_gesture();
+    assert!(e.typing().is_some(), "a text is not a drag");
 }

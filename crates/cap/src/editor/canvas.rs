@@ -572,11 +572,11 @@ mod tests {
             editor.released(at(540.0, 420.0), &MarkText, now());
             step(&editor, tool.name());
         }
-        editor.set_text("Wide words\nin two lines");
+        editor.set_text("Wide words\nin two lines", &MarkText);
         step(&editor, "typing");
-        editor.set_text("Less");
+        editor.set_text("Less", &MarkText);
         step(&editor, "typing less");
-        editor.set_size(Size::Large, now());
+        editor.set_size(Size::Large, &MarkText, now());
         editor.set_color(Color::White, now());
         step(&editor, "changing the style");
         editor.finish_text(now());

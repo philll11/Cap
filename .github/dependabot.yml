@@ -5,11 +5,15 @@ updates:
     schedule:
       interval: monthly
     groups:
+      windows:
+        patterns: [windows, "windows-*"]
       minor:
         update-types: [minor, patch]
     ignore:
       # Cap carries its own copy. See vendor/README.md.
       - dependency-name: winit
+      # It has to follow windows-canvas. Raise it by hand in the pull request that updates windows-canvas.
+      - dependency-name: windows-text
   - package-ecosystem: github-actions
     directory: /
     schedule:

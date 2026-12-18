@@ -6,19 +6,30 @@ use slint::{
     LogicalSize, PhysicalPosition, Window,
     winit_030::{
         WinitWindowAccessor,
-        winit::platform::windows::{CornerPreference, WindowAttributesExtWindows},
+        winit::{
+            platform::windows::{CornerPreference, WindowAttributesExtWindows},
+            window::Theme,
+        },
     },
 };
 use windows::{
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::{HWND, POINT, RECT},
-        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        Graphics::Gdi::{
+            COLOR_WINDOW, GetMonitorInfoW, GetSysColor, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        },
+        System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
         UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow},
+            WindowsAndMessaging::{
+                FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETHIGHCONTRAST, SW_RESTORE,
+                SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+            },
         },
     },
+    core::PCWSTR,
 };
 
 use crate::capture::{from_win, pointer};
@@ -37,6 +48,7 @@ pub fn start() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
+            let attributes = attributes.with_theme(contrast_theme());
             if !QUIET.get() {
                 return attributes;
             }
@@ -47,6 +59,28 @@ pub fn start() -> Result<(), slint::PlatformError> {
                 .with_content_protected(true)
         })
         .select()
+}
+
+/// Whether a contrast theme of Windows is dark or light. `None` while none is on.
+///
+/// These themes leave the choice between light and dark apps alone, which is all that winit looks at.
+fn contrast_theme() -> Option<Theme> {
+    let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    // SAFETY: the structure carries its size and outlives the call.
+    let known = unsafe {
+        let target = (&raw mut contrast).cast();
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, Some(target), Default::default())
+    };
+    let is_on = known.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+    // SAFETY: a plain query.
+    is_on.then(|| theme_around(unsafe { GetSysColor(COLOR_WINDOW) }))
+}
+
+/// The theme that suits a background, which is a `COLORREF`.
+fn theme_around(background: u32) -> Theme {
+    let [red, green, blue, _] = background.to_le_bytes().map(u32::from);
+    let brightness = (red * 299 + green * 587 + blue * 114) / 1000;
+    if brightness < 128 { Theme::Dark } else { Theme::Light }
 }
 
 /// Creates a component whose window appears without taking the focus, has round corners and stays out of screenshots.
@@ -68,6 +102,31 @@ pub fn handle(window: &Window) -> Option<HWND> {
             _ => None,
         })
         .flatten()
+}
+
+/// The window of this thread that a library made under this class name.
+pub fn find_own(class: PCWSTR) -> Option<HWND> {
+    let mut window = None;
+    // SAFETY: plain queries. A window that closes in between only ends the search.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, window, class, None) {
+            if GetWindowThreadProcessId(next, None) == GetCurrentThreadId() {
+                return Some(next);
+            }
+            window = Some(next);
+        }
+    }
+    None
+}
+
+/// Whether the person is working in a window of this program.
+pub fn is_in_front() -> bool {
+    let mut owner = 0;
+    // SAFETY: plain queries. Without a window in front, the second one fails and leaves `owner` alone.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner));
+        owner == GetCurrentProcessId()
+    }
 }
 
 pub fn bring_to_front(window: &Window) {
@@ -128,13 +187,14 @@ pub fn show_centred(window: &Window, size: (f32, f32)) -> Result<(), slint::Plat
     let WorkArea { area, scale } = WorkArea::at(pointer());
     let centre = |width: f32, height: f32| {
         let left = area.left + ((area.width() as f32 - width) / 2.0) as i32;
-        let top = area.top + ((area.height() as f32 - height) / 2.0) as i32;
+        let top = area.top + ((area.height() as f32 - height - FRAME * scale) / 2.0) as i32;
         window.set_position(PhysicalPosition::new(left.max(area.left), top.max(area.top)));
     };
     centre(size.0 * scale, size.1 * scale);
     window.show()?;
-    let shown = window.size();
-    centre(shown.width as f32, shown.height as f32);
+    // Slint can make the window later than this, and until then it counts with a scale of its own.
+    let shown = window.size().to_logical(window.scale_factor());
+    centre(shown.width * scale, shown.height * scale);
     bring_to_front(window);
     Ok(())
 }
@@ -143,4 +203,16 @@ pub fn show_centred(window: &Window, size: (f32, f32)) -> Result<(), slint::Plat
 pub fn text_size() -> f32 {
     let factor = UISettings::new().and_then(|s| s.TextScaleFactor()).unwrap_or(1.0);
     TEXT * factor.clamp(1.0, 2.25) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_contrast_themes_of_windows_11_are_told_apart() {
+        // Window colours as blue, green and red: Aquatic, Dusk, Night sky and Desert.
+        let themes = [0x20_20_20, 0x36_32_2D, 0x00_00_00, 0xEF_FA_FF].map(theme_around);
+        assert_eq!(themes, [Theme::Dark, Theme::Dark, Theme::Dark, Theme::Light]);
+    }
 }

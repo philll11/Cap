@@ -22,15 +22,15 @@ use windows::{
             Direct2D::ID2D1Bitmap1,
             Gdi::{InvalidateRect, ValidateRect},
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
             Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_SHIFT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessagePos, IDC_CROSS,
-                IsWindow, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetCursorPos, SetForegroundWindow,
-                ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-                WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessagePos,
+                GetWindowThreadProcessId, IDC_CROSS, IsWindow, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetCursorPos, SetForegroundWindow, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -42,13 +42,14 @@ use crate::{
     capture::Frozen,
     hotkeys,
     render::{Renderer, upload_opaque},
+    windowing,
 };
 use paint::Tag;
 use scene::{Scene, hint_area, scene};
 
 /// Windows may shuffle the focus for a moment when the overlay appears.
 const SETTLING: Duration = Duration::from_millis(400);
-/// Ids of the shortcuts that stand in for the keyboard when the overlay could not get the focus.
+/// Ids of the shortcuts that stand in for the keyboard while another window has the focus.
 const ESCAPE_ID: i32 = 0x100;
 const ENTER_ID: i32 = 0x101;
 
@@ -57,6 +58,8 @@ type Done = Box<dyn FnOnce(Option<(Frozen, Choice)>)>;
 
 struct Pane {
     monitor: Monitor,
+    /// How much larger the person wants text.
+    text: f32,
     chain: SwapChain,
     image: ID2D1Bitmap1,
     hint: (Tag, PxRect),
@@ -80,9 +83,9 @@ struct Session {
     frozen: Frozen,
     panes: Vec<Pane>,
     opened: Instant,
-    /// Gets the focus back when the person cancels.
+    /// Gets the focus back, unless an editor takes it.
     before: HWND,
-    borrowed_keys: bool,
+    opens_editor: bool,
     done: Done,
 }
 
@@ -92,27 +95,28 @@ pub fn is_open() -> bool {
     OPEN.with(|open| open.try_borrow().map_or(true, |s| s.is_some()))
 }
 
-/// Shows the overlay. `hint` explains it in one line.
+/// Shows the overlay. `hint` explains it in one line, and `opens_editor` tells what follows a capture.
 pub fn open(
     renderer: &Renderer,
     frozen: Frozen,
     hint: &str,
+    opens_editor: bool,
     done: impl FnOnce(Option<(Frozen, Choice)>) + 'static,
 ) -> windows_canvas::Result<()> {
     // SAFETY: a plain query.
     let before = unsafe { GetForegroundWindow() };
     let picker = Picker::new(frozen.desktop.clone(), frozen.windows.clone(), frozen.focused, frozen.pointer);
+    let text = windowing::text_size() / windowing::TEXT;
     let mut panes = Vec::new();
     for (index, monitor) in frozen.desktop.monitors().iter().enumerate() {
-        let mut pane = Pane::new(renderer, *monitor, frozen.shots[index].pixels(), hint)?;
+        let mut pane = Pane::new(renderer, *monitor, frozen.shots[index].pixels(), hint, text)?;
         let first = scene(&picker, index, &pane.hint.1);
         pane.paint(first)?;
         panes.push(pane);
     }
     let windows: Vec<HWND> = panes.iter().map(|p| p.window.0).collect();
     let main = windows[picker.desktop().monitor_at(picker.pointer())];
-    let session =
-        Session { picker, frozen, panes, opened: Instant::now(), before, borrowed_keys: false, done: Box::new(done) };
+    let session = Session { picker, frozen, panes, opened: Instant::now(), before, opens_editor, done: Box::new(done) };
     OPEN.set(Some(session));
     // SAFETY: the windows belong to this thread. Showing them runs `procedure`, so nothing may be borrowed here.
     unsafe {
@@ -121,12 +125,9 @@ pub fn open(
         }
         let _ = SetForegroundWindow(main);
         let _ = SetFocus(Some(main));
-        if GetForegroundWindow() != main {
-            let keys = [(ESCAPE_ID, vk::ESCAPE), (ENTER_ID, vk::ENTER)];
-            for (id, key) in keys {
-                let _ = hotkeys::register(main, id, &Shortcut::plain(key));
-            }
-            with_session(|s| s.borrowed_keys = true);
+        // Windows can refuse the focus, and another window can take it. The keys reach the overlay all the same.
+        for (id, key) in [(ESCAPE_ID, vk::ESCAPE), (ENTER_ID, vk::ENTER)] {
+            let _ = hotkeys::register(main, id, &Shortcut::plain(key));
         }
     }
     Ok(())
@@ -134,7 +135,7 @@ pub fn open(
 
 /// The capture shortcut was pressed while the overlay is open.
 pub fn shortcut_again() {
-    let reply = with_session(|s| s.picker.shortcut_again(s.opened.elapsed()));
+    let reply = with_session(|s| s.picker.shortcut_again());
     act(reply.unwrap_or(Reply::Nothing));
 }
 
@@ -174,17 +175,17 @@ fn act(reply: Reply) {
 
 fn finish(choice: Option<Choice>) {
     let Some(session) = OPEN.with(|open| open.try_borrow_mut().ok().and_then(|mut s| s.take())) else { return };
-    let Session { panes, before, borrowed_keys, frozen, done, .. } = session;
+    let Session { panes, before, opens_editor, frozen, done, .. } = session;
     let windows: Vec<HWND> = panes.iter().map(|p| p.window.0).collect();
     // SAFETY: the windows belong to this thread, and nothing is borrowed while Windows calls `procedure`.
     unsafe {
-        if borrowed_keys {
-            for (window, id) in windows.iter().flat_map(|w| [(*w, ESCAPE_ID), (*w, ENTER_ID)]) {
-                let _ = UnregisterHotKey(Some(window), id);
-            }
+        for (window, id) in windows.iter().flat_map(|w| [(*w, ESCAPE_ID), (*w, ENTER_ID)]) {
+            let _ = UnregisterHotKey(Some(window), id);
         }
         let _ = ReleaseCapture();
-        if choice.is_none() && IsWindow(Some(before)).as_bool() {
+        // A window that took the focus in the meantime keeps it.
+        let has_focus = windows.contains(&GetForegroundWindow());
+        if has_focus && !(opens_editor && choice.is_some()) && IsWindow(Some(before)).as_bool() {
             let _ = SetForegroundWindow(before);
         }
         for window in &windows {
@@ -196,16 +197,22 @@ fn finish(choice: Option<Choice>) {
 }
 
 impl Pane {
-    fn new(renderer: &Renderer, monitor: Monitor, pixels: &[u8], hint: &str) -> windows_canvas::Result<Self> {
+    fn new(
+        renderer: &Renderer,
+        monitor: Monitor,
+        pixels: &[u8],
+        hint: &str,
+        text: f32,
+    ) -> windows_canvas::Result<Self> {
         let bounds = monitor.bounds;
         let (width, height) = (bounds.width() as u32, bounds.height() as u32);
         let window = Window(create_window(&bounds)?);
         // SAFETY: the window outlives the swap chain, as the order of the fields says.
         let mut chain = unsafe { renderer.device().create_swap_chain_for_hwnd(window.0.0, width, height)? };
         let image = upload_opaque(&chain.begin_draw()?, pixels, width, height)?;
-        let tag = Tag::hint(hint, monitor.scale);
+        let tag = Tag::hint(hint, monitor.scale * text, bounds.width() * 9 / 10);
         let place = hint_area(tag.size, &bounds, monitor.scale);
-        Ok(Self { monitor, chain, image, hint: (tag, place), painted: None, window })
+        Ok(Self { monitor, text, chain, image, hint: (tag, place), painted: None, window })
     }
 
     fn paint(&mut self, scene: Scene) -> windows_canvas::Result<()> {
@@ -213,7 +220,8 @@ impl Pane {
             return Ok(());
         }
         let session = self.chain.begin_draw()?;
-        paint::paint(&session, &scene, &self.image, &self.monitor.bounds, self.monitor.scale, &self.hint)?;
+        let Monitor { bounds, scale } = self.monitor;
+        paint::paint(&session, &scene, &self.image, &bounds, scale, self.text, &self.hint)?;
         drop(session);
         if !self.chain.present()? {
             return Err(device_lost_error());
@@ -310,7 +318,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_HOTKEY => press(if wparam.0 as i32 == ESCAPE_ID { vk::ESCAPE } else { vk::ENTER }, true),
         WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
             let next = HWND(lparam.0 as *mut _);
-            let left = |s: &mut Session| s.opened.elapsed() > SETTLING && s.panes.iter().all(|p| p.window.0 != next);
+            // Another pane, or the editor of the capture before, which can still be opening. Neither means that the
+            // person went to another program.
+            // SAFETY: plain queries. Without a window, the first one returns 0.
+            let is_own = unsafe { GetWindowThreadProcessId(next, None) == GetCurrentThreadId() };
+            let left = |s: &mut Session| {
+                let left = s.opened.elapsed() > SETTLING && !is_own;
+                if left {
+                    // The next window keeps the focus. Windows may only give it after this message.
+                    s.before = HWND::default();
+                }
+                left
+            };
             if with_session(left).unwrap_or(false) {
                 cancel();
             }
@@ -323,7 +342,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 let next = scene(&s.picker, index, &s.panes[index].hint.1);
                 s.panes[index].paint(next)
             });
-            if matches!(painted, Some(Err(_))) {
+            if let Some(Err(error)) = painted {
+                tracing::error!(%error, "cannot paint the overlay");
                 cancel();
             }
         }

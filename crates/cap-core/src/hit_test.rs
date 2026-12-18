@@ -2,7 +2,7 @@
 
 use crate::{
     action::Tool,
-    document::{Document, Mark, MarkId, Shape, TextMeasure, badge_reaches},
+    document::{Document, Mark, MarkId, Shape, TextMeasure, badge_reaches, outline},
     geometry::{Point, Rect},
     style::{ARROW_HEAD_LENGTH, ARROW_HEAD_WIDTH, BADGE_RING, BUBBLE_TAIL_RATIO},
 };
@@ -146,7 +146,8 @@ fn is_on_arrow_head(p: Point, from: Point, to: Point, stroke: f32, reach: f32) -
 /// Whether `p` touches what the mark paints. The inside of an outline does not count.
 pub fn touches(mark: &Mark, p: Point, reach: f32, scale: f32, measure: &dyn TextMeasure) -> bool {
     let stroke = mark.size.stroke() * scale / 2.0 + reach;
-    let outline = mark.size.outline() * scale / 2.0 + reach;
+    let width = mark.size.outline() * scale;
+    let beside = width / 2.0 + reach;
     let in_text_box = || mark.text_box(scale, measure).is_some_and(|b| b.inflate(reach).contains(p));
     match &mark.shape {
         Shape::Arrow { from, to } => {
@@ -159,8 +160,14 @@ pub fn touches(mark: &Mark, p: Point, reach: f32, scale: f32, measure: &dyn Text
             [only] => p.distance(*only) <= stroke,
             many => many.windows(2).any(|w| p.distance_to_segment(w[0], w[1]) <= stroke),
         },
-        Shape::Rectangle(r) => r.inflate(outline).contains(p) && !strictly_inside(&r.inflate(-outline), p),
-        Shape::Ellipse(r) => in_ellipse(&r.inflate(outline), p) && !in_ellipse(&r.inflate(-outline), p),
+        Shape::Rectangle(r) => {
+            let line = outline(r, width);
+            line.inflate(beside).contains(p) && !strictly_inside(&line.inflate(-beside), p)
+        }
+        Shape::Ellipse(r) => {
+            let line = outline(r, width);
+            in_ellipse(&line.inflate(beside), p) && !in_ellipse(&line.inflate(-beside), p)
+        }
         Shape::Text { .. } => in_text_box(),
         Shape::Bubble { tip, .. } => {
             in_text_box()
