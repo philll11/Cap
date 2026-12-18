@@ -611,6 +611,8 @@ export component EditorWindow inherits Window {
             if root.hint != "": Text {
                 text: root.hint;
                 vertical-alignment: TextVerticalAlignment.center;
+                // A hint comes and goes while people work, so it must not make the window wider.
+                overflow: TextOverflow.elide;
                 color: Look.secondary;
             }
         }

@@ -1016,8 +1016,11 @@ fn text_of(mark: &Mark) -> Option<&str> {
     }
 }
 
-/// A line in the options strip for tools that have no options of their own.
+/// A line in the options strip about what cannot be seen otherwise.
 fn hint(editor: &Editor) -> &'static str {
+    if editor.typing().is_some() {
+        return "Enter finishes, Shift + Enter starts a new line";
+    }
     match editor.tool() {
         Tool::Select if editor.options().color.is_none() && editor.describe_selection().is_none() => {
             "Click a mark to move or change it"
@@ -1037,6 +1040,8 @@ fn texts(list: impl Iterator<Item = String>) -> ModelRc<SharedString> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn ctrl(key: char) -> Shortcut {
@@ -1078,6 +1083,24 @@ mod tests {
         assert_eq!((steps[..39].iter().sum::<i32>(), steps[39]), (0, 1));
         // What is left of a turn does not hold up the next one the other way.
         assert_eq!((turn(59.0), turn(-60.0)), (0, -1));
+    }
+
+    #[test]
+    fn the_hint_tells_how_to_end_a_text() {
+        let image = Bitmap::new(200, 100, vec![255; 200 * 100 * 4]).unwrap();
+        let mut editor = Editor::new(Document::new(Arc::new(image), 1.0), Styles::default());
+        let pointer = Pointer { at: Point::new(50.0, 50.0), shift: false, unit: 1.0 };
+        editor.set_tool(Tool::Text, &MarkText, Duration::ZERO);
+        assert_eq!(hint(&editor), "");
+        editor.pressed(pointer, &MarkText, Duration::ZERO);
+        editor.released(pointer, &MarkText, Duration::ZERO);
+        editor.set_text("Text", &MarkText);
+        assert!(hint(&editor).starts_with("Enter finishes"));
+        // A double click with the Select tool opens the text again.
+        editor.set_tool(Tool::Select, &MarkText, Duration::ZERO);
+        assert!(!hint(&editor).starts_with("Enter finishes"));
+        editor.double_clicked(pointer, &MarkText);
+        assert!(hint(&editor).starts_with("Enter finishes"));
     }
 
     #[test]
