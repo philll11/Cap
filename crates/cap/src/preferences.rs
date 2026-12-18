@@ -121,10 +121,13 @@ impl Preferences {
             });
         });
         on!(on_choose_folder, |window, app| {
-            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, folder| {
-                if let Some(folder) = folder {
-                    app.change_settings(|s| s.folder = Some(folder));
+            dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, chosen| {
+                if let Ok(Some(folder)) = &chosen {
+                    app.change_settings(|s| s.folder = Some(folder.clone()));
                     app.refresh_windows();
+                }
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(chosen.is_err(), dialogs::FAILED);
                 }
             });
         });

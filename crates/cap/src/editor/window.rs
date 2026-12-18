@@ -746,9 +746,12 @@ impl EditorWindow {
         let Some(app) = app() else { return };
         let id = self.id;
         let suggested = self.capture.file.path().unwrap_or_else(|| app.new_file());
-        dialogs::save_as(windowing::handle(self.ui.window()), suggested, move |app, path| {
-            if let (Some(window), Some(path)) = (app.editor(id), path) {
-                window.write(move |file, png| file.save_as(path, png));
+        dialogs::save_as(windowing::handle(self.ui.window()), suggested, move |app, chosen| {
+            let Some(window) = app.editor(id) else { return };
+            match chosen {
+                Ok(Some(path)) => window.write(move |file, png| file.save_as(path, png)),
+                Ok(None) => {}
+                Err(_) => window.tell(Message::error(dialogs::FAILED)),
             }
         });
     }
