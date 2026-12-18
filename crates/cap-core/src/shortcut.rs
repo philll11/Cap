@@ -297,7 +297,8 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             if unmodified && matches!(key, vk::ESCAPE | vk::ENTER | vk::SPACE | vk::TAB | vk::LEFT..=vk::DOWN) {
                 return Verdict::Refuse("This key has a fixed use in the editor. Choose another.");
             }
-            if unmodified && !shift && matches!(key, 0x30..=0x39 | vk::NUMPAD_0..=vk::NUMPAD_9) {
+            // Also with Shift, which some keyboards need to type a digit.
+            if unmodified && matches!(key, 0x30..=0x39 | vk::NUMPAD_0..=vk::NUMPAD_9) {
                 return Verdict::Refuse("Digits set the number of a badge. Choose another.");
             }
         }
@@ -404,6 +405,7 @@ mod tests {
             "Left",
             "Shift+Left",
             "5",
+            "Shift+5",
             "Num5",
             "Alt+Space",
             "PrintScreen",
