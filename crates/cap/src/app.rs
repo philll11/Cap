@@ -227,7 +227,7 @@ impl App {
                 let after_retries = RETRIES[1] + Duration::from_millis(100);
                 Timer::single_shot(after_retries, || {
                     with(|app| {
-                        app.tell_about_trouble();
+                        app.tell_about_trouble(true);
                     });
                 });
             }
@@ -273,10 +273,16 @@ impl App {
         }
         let shortcuts = self.settings.borrow().shortcuts.clone();
         self.hotkeys.borrow_mut().apply(&shortcuts);
-        tray::update(&self.tray, &shortcuts, &self.hotkeys.borrow());
         for editor in self.editors.borrow().iter() {
             editor.show_shortcuts(&shortcuts);
         }
+        self.show_shortcuts();
+    }
+
+    /// Shows in the tray and in the open windows which shortcuts work.
+    fn show_shortcuts(&self) {
+        let has_trouble = self.hotkeys.borrow().has_trouble();
+        tray::update(&self.tray, |action| self.working_keys(action), has_trouble);
         self.refresh_windows();
     }
 
@@ -298,6 +304,14 @@ impl App {
     /// Why the shortcut of an action does not work, if it does not.
     pub fn trouble(&self, action: Action) -> Option<Trouble> {
         self.hotkeys.borrow().trouble(action)
+    }
+
+    /// The keys that start a capture from any program. `None` when there are none, or when they do not reach this one.
+    pub fn working_keys(&self, action: Action) -> Option<String> {
+        let shortcut = self.settings.borrow().shortcuts.get(action)?;
+        // Windows accepts the registration of Print Screen also while it keeps the key.
+        let is_lost = shortcut == PRINT_SCREEN && self.key_owner() == KeyOwner::Windows;
+        (!is_lost && self.trouble(action).is_none()).then(|| keys::label(&shortcut))
     }
 
     /// Another program may have let go of a shortcut.
@@ -483,10 +497,10 @@ impl App {
         if !self.settings.borrow().welcomed {
             return self.open_welcome();
         }
-        if self.tell_about_trouble() {
+        if self.tell_about_trouble(false) {
             return;
         }
-        let text = match self.settings.borrow().shortcuts.get(Action::Capture).map(|s| keys::label(&s)) {
+        let text = match self.working_keys(Action::Capture) {
             Some(keys) => format!("Cap is ready. Press {keys} to capture."),
             None => "Cap is ready. Click its icon next to the clock to capture.".to_owned(),
         };
@@ -494,12 +508,18 @@ impl App {
     }
 
     /// Returns whether there was something to tell.
-    fn tell_about_trouble(&self) -> bool {
-        let shortcuts = self.settings.borrow().shortcuts.clone();
-        let trouble = Action::CAPTURES.into_iter().find_map(|action| {
-            let trouble = self.trouble(action)?;
-            Some(explain(trouble, &shortcuts.get(action)?))
-        });
+    fn tell_about_trouble(&self, at_sign_in: bool) -> bool {
+        let Settings { shortcuts, took_print_screen, .. } = self.settings();
+        // Who left the key with Windows does not need to hear that at every sign-in.
+        let is_lost = self.key_owner() == KeyOwner::Windows && (took_print_screen || !at_sign_in);
+        let trouble = if is_lost {
+            Some("Print Screen opens the Windows Snipping Tool instead of Cap.".to_owned())
+        } else {
+            Action::CAPTURES.into_iter().find_map(|action| {
+                let trouble = self.trouble(action)?;
+                Some(explain(trouble, &shortcuts.get(action)?))
+            })
+        };
         let Some(text) = trouble else { return false };
         let open = || with(|app| app.open_preferences(Tab::Shortcuts));
         let action = Some(Offer { label: "Preferences", act: Box::new(open) });

@@ -11,7 +11,7 @@ use slint::{
 use crate::{
     AboutLink, AboutWindow, WelcomeWindow,
     app::app,
-    autostart, folders, identity, keys,
+    autostart, folders, identity,
     preferences::{Tab, explain},
     windowing,
 };
@@ -58,8 +58,7 @@ impl Welcome {
         let Some(app) = app() else { return };
         let shortcut = app.settings().shortcuts.get(Action::Capture);
         let problem = shortcut.and_then(|s| app.trouble(Action::Capture).map(|trouble| explain(trouble, &s)));
-        let keys = shortcut.filter(|_| problem.is_none()).map(|s| keys::label(&s));
-        self.0.set_keys(keys.unwrap_or_default().into());
+        self.0.set_keys(app.working_keys(Action::Capture).unwrap_or_default().into());
         self.0.set_problem(problem.unwrap_or_default().into());
         self.0.set_key_owner(app.key_owner());
     }

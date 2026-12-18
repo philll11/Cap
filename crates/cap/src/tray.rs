@@ -1,35 +1,35 @@
 //! The icon next to the clock.
 
-use cap_core::{action::Action, settings::Shortcuts};
+use cap_core::action::Action;
 use slint::{PlatformError, SharedPixelBuffer};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
-use crate::{Tray, hotkeys::Hotkeys, identity, keys};
+use crate::{Tray, identity};
 
 const ICON: &str = include_str!("../assets/cap.svg");
 
 /// Shows the shortcuts in the menu, and a warning on the icon when one of them does not work.
-pub fn update(tray: &Tray, shortcuts: &Shortcuts, hotkeys: &Hotkeys) {
-    let title = |action: Action| match shortcuts.get(action) {
-        Some(shortcut) if hotkeys.trouble(action).is_none() => {
-            format!("{}\t{}", action.name(), keys::label(&shortcut)).into()
-        }
-        _ => action.name().into(),
+///
+/// `keys` gives the keys of an action, as long as they work.
+pub fn update(tray: &Tray, keys: impl Fn(Action) -> Option<String>, has_trouble: bool) {
+    let title = |action: Action| match keys(action) {
+        Some(keys) => format!("{}\t{keys}", action.name()).into(),
+        None => action.name().into(),
     };
     tray.set_capture_title(title(Action::Capture));
     tray.set_window_title(title(Action::CaptureWindow));
     tray.set_screen_title(title(Action::CaptureScreen));
-    tray.set_hover_text(tooltip(shortcuts, hotkeys).into());
-    match icon(hotkeys.has_trouble()) {
+    tray.set_hover_text(tooltip(keys(Action::Capture), has_trouble).into());
+    match icon(has_trouble) {
         Ok(icon) => tray.set_drawn_icon(icon),
         Err(error) => tracing::error!(%error, "cannot draw the tray icon"),
     }
 }
 
-fn tooltip(shortcuts: &Shortcuts, hotkeys: &Hotkeys) -> String {
+fn tooltip(keys: Option<String>, has_trouble: bool) -> String {
     let name = identity::NAME;
-    match shortcuts.get(Action::Capture).map(|s| keys::label(&s)) {
-        _ if hotkeys.has_trouble() => format!("{name} - a shortcut is not available"),
+    match keys {
+        _ if has_trouble => format!("{name} - a shortcut is not available"),
         Some(keys) => format!("{name} - {keys} to capture"),
         None => format!("{name} - click to capture"),
     }
