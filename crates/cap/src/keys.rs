@@ -63,7 +63,13 @@ pub fn digit(event: &KeyEvent) -> Option<u32> {
 fn typed(key: u16) -> Option<String> {
     // SAFETY: a plain query. The top bit marks a dead key, such as an accent.
     let code = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_CHAR) } & 0x7FFF_FFFF;
-    char::from_u32(code).filter(|c| !c.is_control() && *c != ' ').map(|c| c.to_uppercase().to_string())
+    char::from_u32(code).filter(|c| !c.is_control() && *c != ' ').map(on_keycap)
+}
+
+/// Keycaps show capitals, except for a letter such as `ß`, whose capital is two letters.
+fn on_keycap(c: char) -> String {
+    let capital = c.to_uppercase();
+    if capital.len() == 1 { capital.to_string() } else { c.to_string() }
 }
 
 pub fn caps(shortcut: &Shortcut) -> Vec<String> {
@@ -73,4 +79,14 @@ pub fn caps(shortcut: &Shortcut) -> Vec<String> {
 /// For example `Alt + Print Screen`.
 pub fn label(shortcut: &Shortcut) -> String {
     caps(shortcut).join(" + ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keycap_shows_one_character() {
+        assert_eq!(['é', 'ß', '='].map(on_keycap), ["É", "ß", "="]);
+    }
 }

@@ -27,6 +27,8 @@ pub mod vk {
     pub const RIGHT_WIN: u16 = 0x5C;
     pub const NUMPAD_0: u16 = 0x60;
     pub const NUMPAD_9: u16 = 0x69;
+    pub const NUMPAD_ADD: u16 = 0x6B;
+    pub const NUMPAD_SUBTRACT: u16 = 0x6D;
     pub const F1: u16 = 0x70;
     pub const F4: u16 = 0x73;
     pub const F11: u16 = 0x7A;
@@ -62,9 +64,10 @@ const NAMED: &[(&str, &str, u16)] = &[
     ("PrintScreen", "Print Screen", vk::PRINT_SCREEN),
     ("Insert", "Insert", 0x2D),
     ("Delete", "Delete", vk::DELETE),
+    ("Menu", "Menu", 0x5D),
     ("NumMultiply", "Num *", 0x6A),
-    ("NumAdd", "Num +", 0x6B),
-    ("NumSubtract", "Num -", 0x6D),
+    ("NumAdd", "Num +", vk::NUMPAD_ADD),
+    ("NumSubtract", "Num -", vk::NUMPAD_SUBTRACT),
     ("NumDecimal", "Num .", 0x6E),
     ("NumDivide", "Num /", 0x6F),
     ("ScrollLock", "Scroll Lock", vk::SCROLL_LOCK),
@@ -127,7 +130,7 @@ impl Shortcut {
 
 /// Punctuation keys, whose character differs between keyboard layouts.
 pub const fn is_layout_dependent(key: u16) -> bool {
-    matches!(key, 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+    matches!(key, 0xBA..=0xC2 | 0xDB..=0xDF | 0xE2)
 }
 
 /// Shift, Ctrl, Alt, the Windows keys and the lock keys. They never finish a shortcut.
@@ -147,7 +150,16 @@ fn key_label(key: u16) -> String {
     match NAMED.iter().find(|(_, _, code)| *code == key) {
         Some((_, label, _)) => (*label).to_owned(),
         None if (vk::NUMPAD_0..=vk::NUMPAD_9).contains(&key) => format!("Num {}", key - vk::NUMPAD_0),
-        None => key_token(key),
+        None => plain_name(key).unwrap_or_else(|| format!("Key {key}")),
+    }
+}
+
+/// Letters, digits and function keys, which are called the same on screen and in the settings file.
+fn plain_name(key: u16) -> Option<String> {
+    match key {
+        0x30..=0x39 | 0x41..=0x5A => Some(char::from(key as u8).to_string()),
+        vk::F1..=vk::F24 => Some(format!("F{}", key - vk::F1 + 1)),
+        _ => None,
     }
 }
 
@@ -156,10 +168,8 @@ fn key_token(key: u16) -> String {
         return (*token).to_owned();
     }
     match key {
-        0x30..=0x39 | 0x41..=0x5A => char::from(key as u8).to_string(),
         vk::NUMPAD_0..=vk::NUMPAD_9 => format!("Num{}", key - vk::NUMPAD_0),
-        vk::F1..=vk::F24 => format!("F{}", key - vk::F1 + 1),
-        _ => format!("Vk0x{key:02X}"),
+        _ => plain_name(key).unwrap_or_else(|| format!("Vk0x{key:02X}")),
     }
 }
 
@@ -252,6 +262,8 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
         vk::ESCAPE => ctrl || alt,
         vk::F4 => alt && !ctrl,
         vk::DELETE => ctrl && alt,
+        // Turns the contrast theme on and off.
+        vk::PRINT_SCREEN => alt && shift && !ctrl,
         _ => false,
     };
     if reserved || is_modifier(key) {
@@ -276,7 +288,7 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             if ctrl && alt && types_text {
                 return Verdict::Warn("On some keyboards, Ctrl + Alt types special characters.");
             }
-            if ctrl && !alt && !shift && types_text {
+            if ctrl != alt && !shift && !stands_alone {
                 return Verdict::Warn("This shortcut will stop working in other apps.");
             }
         }
@@ -287,7 +299,8 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             if unmodified && matches!(key, vk::ESCAPE | vk::ENTER | vk::SPACE | vk::TAB | vk::LEFT..=vk::DOWN) {
                 return Verdict::Refuse("This key has a fixed use in the editor. Choose another.");
             }
-            if unmodified && !shift && matches!(key, 0x30..=0x39 | vk::NUMPAD_0..=vk::NUMPAD_9) {
+            // Also with Shift, which some keyboards need to type a digit.
+            if unmodified && matches!(key, 0x30..=0x39 | vk::NUMPAD_0..=vk::NUMPAD_9) {
                 return Verdict::Refuse("Digits set the number of a badge. Choose another.");
             }
         }
@@ -342,6 +355,17 @@ mod tests {
         assert_eq!(parse("Ctrl+Oem1").caps(typed), ["Ctrl", "é"]);
         assert_eq!(parse("Alt+PrintScreen").caps(typed), ["Alt", "Print Screen"]);
         assert_eq!(parse("Num4").caps(typed), ["Num 4"]);
+        // The key next to the right Shift on Brazilian keyboards.
+        assert_eq!(parse("Vk0xC1").caps(typed), ["é"]);
+    }
+
+    #[test]
+    fn a_key_without_a_name_shows_its_number() {
+        let untyped = |_| None;
+        assert_eq!(parse("Ctrl+Vk0xC1").caps(untyped), ["Ctrl", "Key 193"]);
+        assert_eq!(parse("Menu").caps(untyped), ["Menu"]);
+        assert_eq!(parse("F9").caps(untyped), ["F9"]);
+        assert_eq!(parse("Vk0xC1").to_string(), "Vk0xC1");
     }
 
     #[test]
@@ -361,10 +385,11 @@ mod tests {
             "Alt+F4",
             "Ctrl+Alt+Delete",
             "Ctrl+ScrollLock",
+            "Alt+Shift+PrintScreen",
         ] {
             assert!(matches!(global(refused), Verdict::Refuse(_)), "{refused}");
         }
-        for warned in ["F5", "Ctrl+S", "Ctrl+Alt+E"] {
+        for warned in ["F5", "Ctrl+S", "Ctrl+Alt+E", "Ctrl+Tab", "Ctrl+Space", "Ctrl+Left", "Alt+F"] {
             assert!(matches!(global(warned), Verdict::Warn(_)), "{warned}");
         }
     }
@@ -383,6 +408,7 @@ mod tests {
             "Left",
             "Shift+Left",
             "5",
+            "Shift+5",
             "Num5",
             "Alt+Space",
             "PrintScreen",

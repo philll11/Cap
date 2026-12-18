@@ -40,6 +40,10 @@ impl Notices {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
+
     pub fn hide(&self) {
         if let Some(card) = self.open.take() {
             let _ = card.hide();

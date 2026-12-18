@@ -45,33 +45,44 @@ Name: "{autoprograms}\Cap Screenshot"; Filename: "{app}\cap-snip.exe"; AppUserMo
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "CapScreenshot"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
-Filename: "{app}\cap-snip.exe"; Description: "Start Cap"; Flags: nowait postinstall skipifsilent; Check: not WasRunning
+Filename: "{app}\cap-snip.exe"; Description: "Start Cap"; Flags: nowait postinstall skipifsilent; Check: not IsRunning
 
 [Code]
 var
-  FoundRunning: Boolean;
+  Tries: Integer;
 
 function InitializeSetup: Boolean;
 begin
-  { The window that receives messages from other copies of Cap. Windows starts Cap again after an upgrade. }
-  FoundRunning := FindWindowByClassName('CapScreenshot.Instance') <> 0;
+  { The window that receives messages from other copies of Cap. Without one, there is nothing to wait for later. }
+  if FindWindowByClassName('CapScreenshot.Instance') <> 0 then
+    Tries := 30;
   Result := True;
 end;
 
-function WasRunning: Boolean;
+{ Whether this version runs, by the title that instance::title gives to that window. Setup asks this right after
+  Windows has started a Cap again that it closed for the upgrade, and Cap needs a moment to make its window. }
+function IsRunning: Boolean;
 begin
-  Result := FoundRunning;
+  Result := FindWindowByWindowName('Cap Screenshot {#AppVersion}') <> 0;
+  while not Result and (Tries > 0) do
+  begin
+    Tries := Tries - 1;
+    Sleep(100);
+    Result := FindWindowByWindowName('Cap Screenshot {#AppVersion}') <> 0;
+  end;
 end;
 
-function InitializeUninstall: Boolean;
+{ Stops Cap, and gives the Print Screen key back to Windows when Cap has taken it. This step comes after the question
+  whether to uninstall, and before anything is removed. A program that cannot start cannot be open either. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
 begin
-  { Stops Cap, and gives the Print Screen key back to Windows when Cap has taken it. }
-  Result := not FileExists(ExpandConstant('{app}\cap-snip.exe'))
-    or (Exec(ExpandConstant('{app}\cap-snip.exe'), '--prepare-uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code)
-      and (Code = 0));
-  if not Result then
-    SuppressibleMsgBox('Cap is still open, because a screenshot has marks that are not saved. Close Cap and try again.',
-      mbError, MB_OK, IDOK);
+  if CurUninstallStep <> usAppMutexCheck then
+    Exit;
+  if not Exec(ExpandConstant('{app}\cap-snip.exe'), '--prepare-uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+    Exit;
+  if (Code <> 0) and (SuppressibleMsgBox('Cap did not close. It may have a screenshot with marks that are not saved. Uninstall anyway?',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES) then
+    Abort;
 end;

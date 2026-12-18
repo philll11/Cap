@@ -742,7 +742,7 @@ impl EditorWindow {
         );
     }
 
-    fn save(&self) {
+    pub fn save(&self) {
         let Some(app) = app() else { return };
         let folder = app.screenshots_folder();
         self.write(move |file, png| file.save(&folder, png));
@@ -835,7 +835,7 @@ impl EditorWindow {
     }
 
     /// Whether the marks are copied or saved, or are about to be.
-    fn is_safe(&self) -> bool {
+    pub fn is_safe(&self) -> bool {
         self.editor.borrow().is_saved() && self.failed.get().is_none()
     }
 

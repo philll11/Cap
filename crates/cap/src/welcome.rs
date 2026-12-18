@@ -11,7 +11,7 @@ use slint::{
 use crate::{
     AboutLink, AboutWindow, WelcomeWindow,
     app::app,
-    autostart, folders, identity, keys,
+    autostart, folders, identity,
     preferences::{Tab, explain},
     windowing,
 };
@@ -26,6 +26,9 @@ impl Welcome {
     pub fn open() -> Result<Rc<Self>, PlatformError> {
         let ui = WelcomeWindow::new()?;
         ui.set_text_size(windowing::text_size());
+        let (width, height) = windowing::fitting((f32::MAX, f32::MAX));
+        ui.set_most_width(width);
+        ui.set_most_height(height);
         ui.on_done(|starts_at_sign_in| {
             let Some(app) = app() else { return };
             if let Err(error) = autostart::set(starts_at_sign_in) {
@@ -34,8 +37,8 @@ impl Welcome {
             app.change_settings(|s| s.welcomed = true);
             app.forget_welcome();
         });
+        ui.on_dismissed(|| app().into_iter().for_each(|app| app.forget_welcome()));
         ui.on_take_key(|| app().into_iter().for_each(|app| app.take_print_screen()));
-        ui.on_open_windows_settings(|| app().into_iter().for_each(|app| app.open_keyboard_settings()));
         ui.on_open_preferences(|| app().into_iter().for_each(|app| app.open_preferences(Tab::Shortcuts)));
         ui.window().on_close_requested(|| {
             app().into_iter().for_each(|app| app.forget_welcome());
@@ -43,8 +46,8 @@ impl Welcome {
         });
         ui.window().on_winit_window_event(|_, event| {
             if let (WindowEvent::Focused(true), Some(app)) = (event, app()) {
-                // The person may have closed the program that had the shortcut.
-                app.retry_shortcuts();
+                // The person may have closed the program that had the shortcut, or changed the setting of Windows.
+                app.check_shortcuts();
             }
             EventResult::Propagate
         });
@@ -58,8 +61,7 @@ impl Welcome {
         let Some(app) = app() else { return };
         let shortcut = app.settings().shortcuts.get(Action::Capture);
         let problem = shortcut.and_then(|s| app.trouble(Action::Capture).map(|trouble| explain(trouble, &s)));
-        let keys = shortcut.filter(|_| problem.is_none()).map(|s| keys::label(&s));
-        self.0.set_keys(keys.unwrap_or_default().into());
+        self.0.set_keys(app.working_keys(Action::Capture).unwrap_or_default().into());
         self.0.set_problem(problem.unwrap_or_default().into());
         self.0.set_key_owner(app.key_owner());
     }

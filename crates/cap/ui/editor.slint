@@ -318,6 +318,9 @@ export component EditorWindow inherits Window {
             tools-scope := FocusScope {
                 width: tools.preferred-width;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Tools";
+                accessible-delegate-focus: root.tool;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.tool > 0 {
                         root.choose-tool(root.tool - 1);
@@ -420,6 +423,9 @@ export component EditorWindow inherits Window {
             if root.has-color: colors := FocusScope {
                 width: 8 * 28px + 7 * 2px;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Colour";
+                accessible-delegate-focus: root.color-index;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.color-index > 0 {
                         root.choose-color(root.color-index - 1);
@@ -452,6 +458,9 @@ export component EditorWindow inherits Window {
             if root.has-size: sizes := FocusScope {
                 width: 33px + 4.5rem;
                 focus-on-click: false;
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Size";
+                accessible-delegate-focus: root.size-index;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow && root.size-index > 0 {
                         root.choose-size(root.size-index - 1);

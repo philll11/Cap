@@ -12,17 +12,18 @@ use windows::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
         },
+        UI::Shell::{DefSubclassProc, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageTime, MSGFLT_ALLOW,
-            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION,
-            WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowTextW, WM_CLOSE, WM_ENDSESSION,
+            WM_HOTKEY, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
     core::{HSTRING, Result, w},
 };
 
-use crate::launch::Command;
+use crate::{instance, launch::Command, windowing};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -36,9 +37,9 @@ pub enum Event {
     TaskbarCreated,
     Locked,
     Unlocked,
-    /// The person signs out, or an installer replaces the program. Windows can stop the program as soon as this
-    /// event is handled.
-    SessionEnds,
+    /// The person signs out, an installer replaces the program, or another program such as taskkill closes it. There
+    /// is no time to ask anything: Windows can stop the program as soon as this event is handled.
+    MustStop,
 }
 
 /// Numbers that Windows gives to the two messages that have no fixed number.
@@ -76,27 +77,39 @@ impl Host {
             HANDLER.set(Some(handler));
             MAY_END.set(Some(may_end));
             MESSAGES.set(messages);
-            let instance = GetModuleHandleW(None)?;
+            let module = GetModuleHandleW(None)?;
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(procedure),
-                hInstance: instance.into(),
+                hInstance: module.into(),
                 lpszClassName: windows::core::PCWSTR(name.as_ptr()),
                 ..Default::default()
             });
             let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let title = HSTRING::from(instance::title());
             let window =
-                CreateWindowExW(style, &name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
+                CreateWindowExW(style, &name, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)?;
             // Only matters when this copy runs as administrator and the sender does not.
             for message in [messages.command, messages.taskbar_created] {
                 let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
             }
             let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+            // taskkill finds only this window while no other one is open, and without it nothing reaches the event loop.
+            if let Some(winit) = windowing::find_own(w!("Winit Thread Event Target")) {
+                let _ = SetWindowSubclass(winit, Some(guard), 0, 0);
+            }
             Ok(Self { window })
         }
     }
 
     pub fn window(&self) -> HWND {
         self.window
+    }
+
+    /// Tells other copies that messages arrive in vain from now on. The window stays, because it owns the clipboard
+    /// until the last copy is done.
+    pub fn stop_listening(&self) {
+        // SAFETY: the text outlives the call, for a window of this thread.
+        let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(instance::STOPPING)) };
     }
 
     /// Takes the keyboard from the window in front, so that a window that opens next can have it.
@@ -130,9 +143,32 @@ fn may_end(window: HWND) -> bool {
     may_end
 }
 
+/// Stands before the procedure of a window that must not close by itself.
+unsafe extern "system" fn guard(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if let (WM_CLOSE, Some(handler)) = (message, HANDLER.get()) {
+        handler(Event::MustStop);
+        return LRESULT(0);
+    }
+    // SAFETY: the arguments are passed on unchanged.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_QUERYENDSESSION {
         return LRESULT(isize::from(may_end(window)));
+    }
+    if message == WM_ENDSESSION && wparam.0 == 0 {
+        // The shutdown was cancelled. Windows keeps the reason until it is taken back, and could show it next time.
+        // SAFETY: a plain call for a window of this thread.
+        let _ = unsafe { ShutdownBlockReasonDestroy(window) };
+        return LRESULT(0);
     }
     let messages = MESSAGES.get();
     let event = match message {
@@ -143,7 +179,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             WTS_SESSION_UNLOCK => Some(Event::Unlocked),
             _ => None,
         },
-        WM_ENDSESSION if wparam.0 != 0 => Some(Event::SessionEnds),
+        WM_ENDSESSION | WM_CLOSE => Some(Event::MustStop),
         m if m == messages.command && m != 0 => Command::from_number(wparam.0).map(Event::Command),
         m if m == messages.taskbar_created && m != 0 => Some(Event::TaskbarCreated),
         _ => None,

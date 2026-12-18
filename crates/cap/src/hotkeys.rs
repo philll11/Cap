@@ -3,7 +3,7 @@
 //! There is no keyboard hook: a hook sees every key that is pressed, and security software distrusts that.
 
 use cap_core::{
-    action::{Action, Scope},
+    action::Action,
     settings::Shortcuts,
     shortcut::{Shortcut, vk},
 };
@@ -46,10 +46,22 @@ impl Hotkeys {
     pub fn apply(&mut self, shortcuts: &Shortcuts) {
         self.release();
         self.trouble.clear();
-        let global = Action::all().filter(|a| a.scope() == Scope::Global);
-        for (index, action) in global.enumerate() {
+        self.take(shortcuts, |_| true);
+    }
+
+    /// Tries the shortcuts again that did not work. Returns whether one of them works now.
+    pub fn retry(&mut self, shortcuts: &Shortcuts) -> bool {
+        if self.is_recording {
+            return false;
+        }
+        let (before, waiting) = (self.active.len(), std::mem::take(&mut self.trouble));
+        self.take(shortcuts, |action| waiting.iter().any(|(a, _)| *a == action));
+        self.active.len() > before
+    }
+
+    fn take(&mut self, shortcuts: &Shortcuts, wanted: impl Fn(Action) -> bool) {
+        for (id, action) in (1..).zip(Action::CAPTURES).filter(|(_, action)| wanted(*action)) {
             let Some(shortcut) = shortcuts.get(action) else { continue };
-            let id = index as i32 + 1;
             match register(self.window, id, &shortcut) {
                 Ok(()) => self.active.push((id, action)),
                 Err(trouble) => self.trouble.push((action, trouble)),
@@ -113,7 +125,7 @@ impl Hotkeys {
         self.active.iter().find(|(i, _)| *i == id).map(|(_, action)| *action)
     }
 
-    /// As it was at the last `apply`.
+    /// As it was at the last `apply` or `retry`.
     pub fn trouble(&self, action: Action) -> Option<Trouble> {
         self.trouble.iter().find(|(a, _)| *a == action).map(|(_, t)| *t)
     }
