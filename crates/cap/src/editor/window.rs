@@ -338,8 +338,8 @@ impl EditorWindow {
         if let Some(app) = app()
             && *self.remembered.borrow() != styles
         {
-            self.remembered.replace(styles.clone());
-            app.change_settings(|s| s.styles = styles);
+            let before = self.remembered.replace(styles.clone());
+            app.change_settings(|s| s.styles.take_changes(&before, &styles));
         }
     }
 

@@ -87,6 +87,21 @@ impl Styles {
     pub fn set_size(&mut self, tool: Tool, size: Size) {
         self.sizes.insert(Action::Tool(tool).id().to_owned(), size);
     }
+
+    /// Takes over what is different in `after` than in `before`. The rest can have changed elsewhere, and stays.
+    pub fn take_changes(&mut self, before: &Self, after: &Self) {
+        if after.tool != before.tool {
+            self.tool = after.tool;
+        }
+        if after.color != before.color {
+            self.color = after.color;
+        }
+        if after.highlight != before.highlight {
+            self.highlight = after.highlight;
+        }
+        let changed = after.sizes.iter().filter(|(tool, size)| before.sizes.get(*tool) != Some(size));
+        self.sizes.extend(changed.map(|(tool, size)| (tool.clone(), *size)));
+    }
 }
 
 /// The shortcuts that differ from the defaults. An empty text means that the person removed the shortcut.
@@ -325,6 +340,23 @@ mod tests {
         settings.save(&folder.file()).unwrap();
         assert_eq!(read(&folder.file()), settings);
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_changed_styles_are_taken_over() {
+        let before = Styles::default();
+        let mut elsewhere = before.clone();
+        elsewhere.set_color(Tool::Arrow, Color::Blue);
+        elsewhere.set_size(Tool::Number, Size::Small);
+        let mut after = before.clone();
+        after.tool = Tool::Arrow;
+        after.set_color(Tool::Highlight, Color::Green);
+        after.set_size(Tool::Arrow, Size::Large);
+
+        let mut both = elsewhere.clone();
+        both.take_changes(&before, &after);
+        assert_eq!((both.tool, both.color, both.highlight), (Tool::Arrow, Color::Blue, Color::Green));
+        assert_eq!((both.size(Tool::Number), both.size(Tool::Arrow)), (Size::Small, Size::Large));
     }
 
     #[test]
