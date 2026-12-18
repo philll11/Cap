@@ -907,7 +907,7 @@ impl Outcome {
             (Some(Err(Failure::Busy)), None) => {
                 Message::error("Another app is using the clipboard, so nothing was copied.")
             }
-            (Some(Err(Failure::Other)), None) => Message::error("The picture could not be copied."),
+            (Some(Err(Failure::Other)), None) => Message::error("The screenshot could not be copied."),
             (_, None) => Message::plain("Copied to the clipboard"),
         }
     }
