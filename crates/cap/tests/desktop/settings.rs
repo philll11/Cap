@@ -15,13 +15,13 @@ fn a_new_shortcut_works_at_once() {
     preferences.click_on("Shortcuts");
     preferences.click_on("Capture, shortcut F20");
     press(&[F19]);
-    until("the new shortcut is taken", || (!is_free(F19)).then_some(()));
-    until("the old shortcut is free", || is_free(F20).then_some(()));
+    // Trying whether F19 is free would take it, perhaps just when the program does.
+    until("the new shortcut", || preferences.control("Capture, shortcut F19"));
+    assert!(is_free(F20), "the old shortcut still works");
     press(&[F19]);
     until("the screen freezes", || cap.is_frozen().then_some(()));
-    press(&[ESC]);
-    let settings = fs::read_to_string(cap.folder().join("settings.toml")).expect("read the settings");
-    assert!(settings.contains("F19"), "{settings}");
+    let settings = || fs::read_to_string(cap.folder().join("settings.toml")).ok();
+    until("the new shortcut in the file", || settings().filter(|text| text.contains("F19")));
 }
 
 #[test]
