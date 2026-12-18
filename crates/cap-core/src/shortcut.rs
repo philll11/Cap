@@ -27,6 +27,8 @@ pub mod vk {
     pub const RIGHT_WIN: u16 = 0x5C;
     pub const NUMPAD_0: u16 = 0x60;
     pub const NUMPAD_9: u16 = 0x69;
+    pub const NUMPAD_ADD: u16 = 0x6B;
+    pub const NUMPAD_SUBTRACT: u16 = 0x6D;
     pub const F1: u16 = 0x70;
     pub const F4: u16 = 0x73;
     pub const F11: u16 = 0x7A;
@@ -62,9 +64,10 @@ const NAMED: &[(&str, &str, u16)] = &[
     ("PrintScreen", "Print Screen", vk::PRINT_SCREEN),
     ("Insert", "Insert", 0x2D),
     ("Delete", "Delete", vk::DELETE),
+    ("Menu", "Menu", 0x5D),
     ("NumMultiply", "Num *", 0x6A),
-    ("NumAdd", "Num +", 0x6B),
-    ("NumSubtract", "Num -", 0x6D),
+    ("NumAdd", "Num +", vk::NUMPAD_ADD),
+    ("NumSubtract", "Num -", vk::NUMPAD_SUBTRACT),
     ("NumDecimal", "Num .", 0x6E),
     ("NumDivide", "Num /", 0x6F),
     ("ScrollLock", "Scroll Lock", vk::SCROLL_LOCK),

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     action::{Action, Scope, Tool},
-    shortcut::{Shortcut, Verdict, check},
+    shortcut::{Shortcut, Verdict, check, vk},
     style::{Color, Size},
 };
 
@@ -145,7 +145,15 @@ impl Shortcuts {
     /// The action for a key press in the editor.
     pub fn editor_action(&self, pressed: Shortcut) -> Option<Action> {
         let pressed = pressed.normalised();
-        Action::all().filter(|a| a.scope() == Scope::Editor).find(|a| self.get(*a) == Some(pressed))
+        let find = |keys| Action::all().filter(|a| a.scope() == Scope::Editor).find(|a| self.get(*a) == Some(keys));
+        // With Ctrl, these keys of the numeric keypad also stand for the ones elsewhere, which some keyboards lack.
+        let elsewhere = match pressed.key {
+            vk::NUMPAD_ADD => Some(vk::OEM_PLUS),
+            vk::NUMPAD_SUBTRACT => Some(vk::OEM_MINUS),
+            vk::NUMPAD_0 => Some(u16::from(b'0')),
+            _ => None,
+        };
+        find(pressed).or_else(|| find(Shortcut { key: elsewhere.filter(|_| pressed.ctrl)?, ..pressed }))
     }
 
     /// A default does not count when the person already gave those keys to another action.
@@ -423,7 +431,7 @@ mod tests {
     fn ctrl_pause_is_found_under_the_code_that_the_keyboard_sends() {
         let mut s = Shortcuts::default();
         s.set(Action::CaptureWindow, Some(shortcut("Ctrl+Pause")));
-        let sent = Shortcut::ctrl(crate::shortcut::vk::CANCEL);
+        let sent = Shortcut::ctrl(vk::CANCEL);
         assert_eq!(s.conflict(Action::CaptureScreen, sent), Some(Action::CaptureWindow));
     }
 
@@ -443,6 +451,19 @@ mod tests {
         assert_eq!(s.get(Action::Tool(Tool::Arrow)), Some(shortcut("N")));
         assert_eq!(s.get(Action::Tool(Tool::Number)), None);
         assert_eq!(s.editor_action(shortcut("N")), Some(Action::Tool(Tool::Arrow)));
+    }
+
+    #[test]
+    fn the_numeric_keypad_zooms_unless_its_keys_have_another_use() {
+        let mut s = Shortcuts::default();
+        for (keys, action) in
+            [("Ctrl+NumAdd", Action::ZoomIn), ("Ctrl+NumSubtract", Action::ZoomOut), ("Ctrl+Num0", Action::ZoomActual)]
+        {
+            assert_eq!(s.editor_action(shortcut(keys)), Some(action), "{keys}");
+        }
+        assert_eq!(s.editor_action(shortcut("NumAdd")), None);
+        s.set(Action::Duplicate, Some(shortcut("Ctrl+NumAdd")));
+        assert_eq!(s.editor_action(shortcut("Ctrl+NumAdd")), Some(Action::Duplicate));
     }
 
     #[test]
