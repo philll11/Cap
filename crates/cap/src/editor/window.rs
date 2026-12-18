@@ -777,6 +777,7 @@ impl EditorWindow {
                 tracing::error!(%error, "cannot draw the finished image");
                 drop(editor);
                 self.tell(Message::error("The image could not be drawn."));
+                app.keep_running();
                 None
             }
         }
