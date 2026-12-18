@@ -43,6 +43,12 @@ fn strictly(r: &Rect, p: Point) -> bool {
     p.x > r.left && p.x < r.right && p.y > r.top && p.y < r.bottom
 }
 
+/// The middle of a line of twice `half` that touches the sides of `r` from the inside.
+fn line_inside(r: &Rect, half: f32) -> Rect {
+    let c = r.center();
+    Rect::around(c, (r.width() - 2.0 * half).max(0.0), (r.height() - 2.0 * half).max(0.0))
+}
+
 /// What a renderer puts at `p`, written down without the code under test.
 fn paints(m: &Mark, scale: f32, p: Point) -> bool {
     let stroke = m.size.stroke() * scale;
@@ -53,8 +59,14 @@ fn paints(m: &Mark, scale: f32, p: Point) -> bool {
                 || (from != to && wedge(p, *from, *to, 4.4 * stroke, 4.0 * stroke))
         }
         Shape::Line { from, to } => p.distance_to_segment(*from, *to) <= stroke / 2.0,
-        Shape::Rectangle(r) => r.inflate(o).contains(p) && !strictly(&r.inflate(-o), p),
-        Shape::Ellipse(r) => in_ellipse(&r.inflate(o), p) && !in_ellipse(&r.inflate(-o), p),
+        Shape::Rectangle(r) => {
+            let line = line_inside(r, o);
+            line.inflate(o).contains(p) && !strictly(&line.inflate(-o), p)
+        }
+        Shape::Ellipse(r) => {
+            let line = line_inside(r, o);
+            in_ellipse(&line.inflate(o), p) && !in_ellipse(&line.inflate(-o), p)
+        }
         Shape::Pen(v) => {
             v.iter().any(|q| q.distance(p) <= stroke / 2.0)
                 || v.windows(2).any(|w| p.distance_to_segment(w[0], w[1]) <= stroke / 2.0)

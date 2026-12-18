@@ -117,10 +117,10 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
         Op::Finish => e.finish(M, now),
         Op::Escape => drop(e.escape(now)),
         Op::Color(c) => e.set_color(*c, now),
-        Op::Size(s) => e.set_size(*s, now),
+        Op::Size(s) => e.set_size(*s, M, now),
         Op::Number(n) => e.type_number(*n, now),
         Op::Digit(d) => drop(e.type_digit(*d, now)),
-        Op::Text(t) => e.set_text(t),
+        Op::Text(t) => e.set_text(t, M),
         Op::FinishText => drop(e.finish_text(now)),
         Op::ApplyCrop => e.apply_crop(M, now),
         Op::Width(w) => e.type_width(*w, now),
@@ -128,7 +128,7 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
         Op::Undo => e.undo(),
         Op::Redo => e.redo(),
         Op::Delete => e.delete(now),
-        Op::Duplicate => e.duplicate(now),
+        Op::Duplicate => e.duplicate(M, now),
         Op::Nudge(x, y) => drop(e.nudge(*x, *y, now)),
         Op::Saved => e.mark_saved(),
     }
@@ -179,6 +179,18 @@ proptest! {
                 all.sort_unstable();
                 all.dedup();
                 prop_assert_eq!(all.len(), n);
+            }
+            Ok(())
+        })?;
+    }
+
+    /// A hidden badge would still take a number.
+    #[test]
+    fn badges_stay_on_the_image(run in runs()) {
+        play(&run, |e, _, _, _, _| {
+            for d in [e.view(), e.document()] {
+                let image = Rect::from(d.crop);
+                prop_assert!(d.numbers.labels().all(|l| image.contains(l.center)), "{:?} in {:?}", d.numbers, image);
             }
             Ok(())
         })?;

@@ -64,11 +64,17 @@ pub struct MessageAsKeyEvent {
 /// text input. The "sequence" only consists of one WM_KEYUP / WM_SYSKEYUP event.
 pub struct KeyEventBuilder {
     event_info: Mutex<Option<PartialKeyEventInfo>>,
+    /// The first half of a character whose second half comes with the next key press. See `vendor/README.md`.
+    first_half: Mutex<Option<u16>>,
     pending: PendingEventQueue<MessageAsKeyEvent>,
 }
 impl Default for KeyEventBuilder {
     fn default() -> Self {
-        KeyEventBuilder { event_info: Mutex::new(None), pending: Default::default() }
+        KeyEventBuilder {
+            event_info: Mutex::new(None),
+            first_half: Mutex::new(None),
+            pending: Default::default(),
+        }
     }
 }
 impl KeyEventBuilder {
@@ -98,6 +104,7 @@ impl KeyEventBuilder {
                     MatchResult::MessagesToDispatch(self.pending.complete_multi(key_events))
                 },
                 WM_KILLFOCUS => {
+                    *self.first_half.lock().unwrap() = None;
                     // synthesize keyup events
                     let kbd_state = get_kbd_state();
                     let key_events = Self::synthesize_kbd_state(ElementState::Released, &kbd_state);
@@ -180,9 +187,14 @@ impl KeyEventBuilder {
                     let is_low_surrogate = (0xdc00..=0xdfff).contains(&wparam);
 
                     let is_utf16 = is_high_surrogate || is_low_surrogate;
+                    // Any other character means that the second half is not coming.
+                    let first_half = self.first_half.lock().unwrap().take();
 
                     if is_utf16 {
                         if let Some(ev_info) = event_info.as_mut() {
+                            if is_low_surrogate && ev_info.utf16parts.is_empty() {
+                                ev_info.utf16parts.extend(first_half);
+                            }
                             ev_info.utf16parts.push(wparam as u16);
                         }
                     } else {
@@ -224,6 +236,10 @@ impl KeyEventBuilder {
                                 return MatchResult::TokenToRemove(pending_token);
                             },
                         };
+                        if let [half @ 0xd800..=0xdbff] = event_info.utf16parts[..] {
+                            *self.first_half.lock().unwrap() = Some(half);
+                            return MatchResult::TokenToRemove(pending_token);
+                        }
                         let mut layouts = LAYOUT_CACHE.lock().unwrap();
                         // It's okay to call `ToUnicode` here, because at this point the dead key
                         // is already consumed by the character.

@@ -23,7 +23,7 @@ use slint::{
     language::PointerEventButton,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::event::{ElementState, KeyEvent, WindowEvent},
+        winit::event::{ElementState, KeyEvent, TouchPhase, WindowEvent},
     },
 };
 
@@ -44,6 +44,8 @@ const BLINK: Duration = Duration::from_millis(530);
 /// Distance that arrow keys move a mark, in image pixels.
 const NUDGE: f32 = 1.0;
 const FAST_NUDGE: f32 = 10.0;
+/// What Slint reports for one notch of a mouse wheel.
+const NOTCH: f32 = 60.0;
 /// No image is larger than this after resizing.
 const MOST_PIXELS: u32 = 30_000;
 
@@ -77,9 +79,14 @@ pub struct EditorWindow {
     caret: Cell<Caret>,
     blink: Timer,
     started: Instant,
+    /// Where the pointer is over the canvas, in logical pixels.
+    hovering: Cell<Option<(f32, f32)>>,
     /// Where the pointer was when it last moved the image, while it does.
     panning: Cell<Option<Point>>,
     space_is_down: Cell<bool>,
+    /// How far the wheel has turned since the last zoom step.
+    turned: Cell<f32>,
+    fingers: RefCell<Fingers>,
     /// The styles that this window last passed on to the settings.
     remembered: RefCell<Styles>,
     /// How many copies and saves have started, and how many of them have not ended.
@@ -100,7 +107,8 @@ impl EditorWindow {
         let doc = Document::new(picture.image.clone(), picture.scale);
         let ui = Ui::new()?;
         ui.set_text_size(windowing::text_size());
-        let area = opening_area(&picture.area, others);
+        let least = (ui.get_least_width(), ui.get_least_height());
+        let area = opening_area(&picture.area, least, others);
         windowing::place(ui.window(), &area);
 
         let size = (area.width(), area.height());
@@ -117,8 +125,11 @@ impl EditorWindow {
             caret: Cell::default(),
             blink: Timer::default(),
             started: Instant::now(),
+            hovering: Cell::new(None),
             panning: Cell::new(None),
             space_is_down: Cell::new(false),
+            turned: Cell::new(0.0),
+            fingers: RefCell::default(),
             remembered: RefCell::new(settings.styles.clone()),
             started_jobs: Cell::new(0),
             running_jobs: Cell::new(0),
@@ -157,6 +168,7 @@ impl EditorWindow {
         self.ui.set_redo_keys(label(Action::Redo).into());
         self.ui.set_save_keys(label(Action::Save).into());
         self.ui.set_copy_keys(label(Action::CopyAndClose).into());
+        self.ui.set_delete_keys(label(Action::Delete).into());
     }
 
     fn connect(&self) {
@@ -173,7 +185,7 @@ impl EditorWindow {
         }
         on!(on_choose_tool, |w, index| w.choose_tool(Tool::ALL[index as usize]));
         on!(on_choose_color, |w, index| w.change(|e, now| e.set_color(Color::ALL[index as usize], now)));
-        on!(on_choose_size, |w, index| w.change(|e, now| e.set_size(Size::ALL[index as usize], now)));
+        on!(on_choose_size, |w, index| w.change(|e, now| e.set_size(Size::ALL[index as usize], &MarkText, now)));
         on!(on_number_typed, |w, text| w.number_typed(&text));
         on!(on_width_typed, |w, text| w.length_typed(&text, Editor::type_width));
         on!(on_height_typed, |w, text| w.length_typed(&text, Editor::type_height));
@@ -181,9 +193,19 @@ impl EditorWindow {
         on!(on_choose_percentage, |w, percentage| w.resize_to_percentage(percentage as u32));
         on!(on_choose_screen_size, |w| w.resize_to_screen_size());
         on!(on_pressed, |w, button| w.button(button));
-        on!(on_pointer, |w, step, button, x, y, shift| w.pointer(step, button, x, y, shift));
+        on!(on_pointer, |w, step, button, finger, x, y, shift| {
+            if w.fingers.borrow_mut().are_several(finger) {
+                w.ignore_touch();
+            } else {
+                w.pointer(step, button, x, y, shift);
+            }
+        });
         on!(on_pointer_left, |w| w.pointer_left());
-        on!(on_double_clicked, |w, x, y| w.double_clicked(x, y));
+        on!(on_double_clicked, |w, x, y| {
+            if !w.fingers.borrow().several {
+                w.double_clicked(x, y);
+            }
+        });
         on!(on_scrolled, |w, x, y, dx, dy, control, shift| w.scrolled(x, y, (dx, dy), control, shift));
         on!(on_canvas_changed, |w| w.canvas_changed());
         on!(on_text_changed, |w| w.text_changed());
@@ -200,8 +222,14 @@ impl EditorWindow {
         let me = self.me.clone();
         self.ui.window().on_winit_window_event(move |_, event| match (me.upgrade(), event) {
             (Some(window), WindowEvent::KeyboardInput { event, is_synthetic: false, .. }) => window.key(event),
+            (Some(window), WindowEvent::Touch(touch)) => {
+                window.fingers.borrow_mut().touched(touch.phase);
+                EventResult::Propagate
+            }
             (Some(window), WindowEvent::Focused(false)) => {
                 window.space_is_down.set(false);
+                window.let_go();
+                window.refresh();
                 EventResult::Propagate
             }
             (Some(window), WindowEvent::ScaleFactorChanged { .. }) => {
@@ -264,11 +292,12 @@ impl EditorWindow {
     /// Paints the canvas and fills in the controls.
     fn refresh(&self) {
         let Some(app) = app() else { return };
+        let mut view = self.view.get();
+        view.set_area(self.editor.borrow().view().crop);
+        self.view.set(view);
+        self.follow_pointer();
         let editor = self.editor.borrow();
         let doc = editor.view();
-        let mut view = self.view.get();
-        view.set_area(doc.crop);
-        self.view.set(view);
         let extras = Extras::of(&editor, self.caret.get(), self.ui.get_is_dark());
         if let Err(error) = app.draw(|r| self.canvas.borrow_mut().paint(r, doc, &view, extras.clone())) {
             tracing::error!(%error, "cannot paint the canvas");
@@ -310,13 +339,15 @@ impl EditorWindow {
         ui.set_output_width(width.to_string().into());
         ui.set_output_height(height.to_string().into());
         ui.set_has_screen_size(editor.width_on_screen().is_some());
+        let selected = editor.describe_selection();
+        ui.set_can_delete(selected.is_some() && editor.typing().is_none());
         ui.set_hint(hint(editor).into());
 
         let (width, height) = editor.crop_frame().map_or((width, height), |f| (f.width() as u32, f.height() as u32));
         ui.set_image_size(format!("{width} × {height}").into());
         ui.set_canvas_description(format!("Screenshot, {width} by {height} pixels").into());
         ui.set_zoom(format!("{}%", (view.zoom() * 100.0).round()).into());
-        ui.set_announcement(editor.describe_selection().unwrap_or_default().as_ref().into());
+        ui.set_announcement(selected.unwrap_or_default().as_ref().into());
     }
 
     /// Colours and sizes carry over to the next screenshot, from the window where they were chosen last.
@@ -324,8 +355,8 @@ impl EditorWindow {
         if let Some(app) = app()
             && *self.remembered.borrow() != styles
         {
-            self.remembered.replace(styles.clone());
-            app.change_settings(|s| s.styles = styles);
+            let before = self.remembered.replace(styles.clone());
+            app.change_settings(|s| s.styles.take_changes(&before, &styles));
         }
     }
 
@@ -342,11 +373,14 @@ impl EditorWindow {
     }
 
     fn pointer(&self, step: PointerStep, button: PointerEventButton, x: f32, y: f32, shift: bool) {
+        self.hovering.set(Some((x, y)));
         let pointer = self.pointer_at(x, y, shift);
         let at = self.at(x, y);
         let now = self.now();
         match step {
             PointerStep::Down => {
+                // Slint only follows one button at a time, so the release of the other one can get lost.
+                self.let_go();
                 if button == PointerEventButton::Middle || self.space_is_down.get() {
                     self.panning.set(Some(at));
                 } else if button == PointerEventButton::Left {
@@ -358,18 +392,16 @@ impl EditorWindow {
                     self.pan(at.x - from.x, at.y - from.y);
                     self.panning.set(Some(at));
                 } else {
-                    let mut editor = self.editor.borrow_mut();
-                    editor.hovered(Some(pointer));
-                    editor.moved(pointer, &MarkText);
+                    self.editor.borrow_mut().moved(pointer, &MarkText);
                 }
             }
-            PointerStep::Up | PointerStep::Cancel => {
+            PointerStep::Cancel => self.let_go(),
+            PointerStep::Up => {
                 if self.panning.take().is_none() && button == PointerEventButton::Left {
                     self.editor.borrow_mut().released(pointer, &MarkText, now);
                 }
             }
         }
-        self.show_cursor(pointer);
         self.refresh();
         self.follow_typing();
         // A press on the canvas takes the keyboard, also one that only moves the image.
@@ -378,8 +410,22 @@ impl EditorWindow {
         }
     }
 
+    /// Ends a drag whose release may not arrive. What it drew so far stays.
+    fn let_go(&self) {
+        self.panning.set(None);
+        self.editor.borrow_mut().finish_gesture(&MarkText, self.now());
+    }
+
+    /// The first finger turned out to belong to a gesture with more fingers, such as a pinch.
+    fn ignore_touch(&self) {
+        self.hovering.set(None);
+        self.panning.set(None);
+        self.editor.borrow_mut().abandon_gesture();
+        self.refresh();
+    }
+
     fn pointer_left(&self) {
-        self.editor.borrow_mut().hovered(None);
+        self.hovering.set(None);
         self.refresh();
     }
 
@@ -388,6 +434,15 @@ impl EditorWindow {
         self.editor.borrow_mut().double_clicked(pointer, &MarkText);
         self.refresh();
         self.follow_typing();
+    }
+
+    /// Tells the editor what is under the pointer. The image can move or change under a pointer that stands still.
+    fn follow_pointer(&self) {
+        let pointer = self.hovering.get().map(|(x, y)| self.pointer_at(x, y, false));
+        self.editor.borrow_mut().hovered(pointer);
+        if let Some(pointer) = pointer {
+            self.show_cursor(pointer);
+        }
     }
 
     fn show_cursor(&self, pointer: Pointer) {
@@ -413,19 +468,20 @@ impl EditorWindow {
 
     fn scrolled(&self, x: f32, y: f32, (dx, dy): (f32, f32), control: bool, shift: bool) {
         if control {
-            if dy != 0.0 {
-                let mut view = self.view.get();
-                view.zoom_step(dy > 0.0, Some(self.at(x, y)));
-                self.view.set(view);
+            let (steps, turned) = zoom_steps(self.turned.get(), dy);
+            self.turned.set(turned);
+            let mut view = self.view.get();
+            for _ in 0..steps.abs() {
+                view.zoom_step(steps > 0, Some(self.at(x, y)));
             }
+            self.view.set(view);
         } else {
+            self.turned.set(0.0);
             let scale = self.scale();
             let (dx, dy) = if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
             self.pan(dx * scale, dy * scale);
         }
-        // The image moved under a pointer that stood still.
-        let pointer = self.pointer_at(x, y, false);
-        self.editor.borrow_mut().hovered(Some(pointer));
+        self.hovering.set(Some((x, y)));
         self.refresh();
     }
 
@@ -449,7 +505,7 @@ impl EditorWindow {
         let Some(shortcut) = keys::pressed(event) else { return EventResult::Propagate };
         if !is_down {
             if shortcut.key == vk::SPACE && self.space_is_down.take() {
-                self.ui.set_cursor(EditorCursor::Default);
+                self.follow_pointer();
                 return EventResult::PreventDefault;
             }
             return EventResult::Propagate;
@@ -470,11 +526,12 @@ impl EditorWindow {
         let is_typing = is_typing_text || self.ui.get_field_has_keys();
         if !is_typing && shortcut == Shortcut::plain(vk::SPACE) && self.ui.get_canvas_has_keys() {
             self.space_is_down.set(true);
-            self.ui.set_cursor(EditorCursor::Grab);
+            self.follow_pointer();
             return EventResult::PreventDefault;
         }
         let action = app().and_then(|app| app.settings().shortcuts.editor_action(shortcut));
-        if let Some(action) = action.filter(|a| !is_typing || works_while_typing(*a, shortcut)) {
+        let selects = self.ui.get_has_selected_text();
+        if let Some(action) = action.filter(|a| !is_typing || works_while_typing(*a, shortcut, selects)) {
             // Holding a key down repeats only what people expect to repeat.
             let repeats = matches!(action, Action::Undo | Action::Redo | Action::ZoomIn | Action::ZoomOut);
             if !event.repeat || repeats {
@@ -537,7 +594,7 @@ impl EditorWindow {
             Action::CopyAndClose => self.copy(true),
             Action::Save => self.save(),
             Action::SaveAs => self.save_as(),
-            Action::Duplicate => self.change(Editor::duplicate),
+            Action::Duplicate => self.change(|e, now| e.duplicate(&MarkText, now)),
             Action::Delete => self.change(Editor::delete),
             Action::ZoomIn => self.zoom(|v| v.zoom_step(true, None)),
             Action::ZoomOut => self.zoom(|v| v.zoom_step(false, None)),
@@ -560,6 +617,7 @@ impl EditorWindow {
             EditorButton::Fit => self.act(Action::ZoomFit),
             EditorButton::ApplyCrop => self.change(|e, now| e.apply_crop(&MarkText, now)),
             EditorButton::LeaveTool => self.escape(),
+            EditorButton::Delete => self.act(Action::Delete),
             EditorButton::ShowFile => {
                 let shown = self.saved_to.borrow().as_deref().map(folders::reveal);
                 if matches!(shown, Some(Err(_))) {
@@ -669,7 +727,7 @@ impl EditorWindow {
         }
         self.caret.set(Caret { at, anchor, visible: true });
         self.blink.restart();
-        self.editor.borrow_mut().set_text(&text);
+        self.editor.borrow_mut().set_text(&text, &MarkText);
         self.refresh();
     }
 
@@ -930,8 +988,51 @@ impl Job {
     }
 }
 
-/// Which commands keep working while a text or a field has the keyboard.
-fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
+/// Tells a touch with one finger, which works like a mouse, from one with more.
+///
+/// Slint turns the second finger into a release, and the last one into another press. Either can go to another part of
+/// the window than the canvas, so the fingers are counted where they arrive.
+#[derive(Debug, Default)]
+struct Fingers {
+    down: u32,
+    /// Whether another finger joined the first one. It stays until the next touch, or until the mouse takes over.
+    several: bool,
+}
+
+impl Fingers {
+    /// Takes in what a finger does, before Slint turns it into events of the pointer.
+    fn touched(&mut self, phase: TouchPhase) {
+        match phase {
+            TouchPhase::Started => {
+                self.down += 1;
+                self.several = self.down > 1;
+            }
+            TouchPhase::Moved => {}
+            TouchPhase::Ended | TouchPhase::Cancelled => self.down = self.down.saturating_sub(1),
+        }
+    }
+
+    /// Whether an event of the pointer belongs to a touch with several fingers.
+    fn are_several(&mut self, finger: i32) -> bool {
+        // The mouse has the number 0. It starts afresh, because the end of a touch that Windows takes away is not
+        // reported.
+        if finger == 0 {
+            *self = Self::default();
+        }
+        self.several
+    }
+}
+
+/// The zoom steps for a turn of the wheel by `dy` after `turned`, and what is left of it.
+///
+/// Touchpads and fine wheels report many small turns, which only make a step together.
+fn zoom_steps(turned: f32, dy: f32) -> (i32, f32) {
+    let turned = if turned * dy < 0.0 { dy } else { turned + dy };
+    ((turned / NOTCH) as i32, turned % NOTCH)
+}
+
+/// Which commands keep working while a text or a field has the keyboard. `selects` is true while some is selected.
+fn works_while_typing(action: Action, shortcut: Shortcut, selects: bool) -> bool {
     let is_command = matches!(
         action,
         Action::Copy
@@ -944,9 +1045,14 @@ fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
             | Action::ZoomFit
             | Action::Close
     );
-    // Both together are AltGr, which types characters. With Ctrl, these letters belong to the text itself.
+    // Both together are AltGr, which types characters. With Ctrl, these letters belong to the text itself, but without
+    // a selection there is no text to copy.
     let types = shortcut.ctrl == shortcut.alt;
-    let edits = shortcut.ctrl && matches!(shortcut.key, 0x41 | 0x43 | 0x56 | 0x58 | 0x59 | 0x5A);
+    let edits = shortcut.ctrl
+        && match shortcut.key {
+            0x43 => selects,
+            key => matches!(key, 0x41 | 0x56 | 0x58 | 0x59 | 0x5A),
+        };
     is_command && !types && !edits
 }
 
@@ -957,8 +1063,11 @@ fn text_of(mark: &Mark) -> Option<&str> {
     }
 }
 
-/// A line in the options strip for tools that have no options of their own.
+/// A line in the options strip about what cannot be seen otherwise.
 fn hint(editor: &Editor) -> &'static str {
+    if editor.typing().is_some() {
+        return "Enter finishes, Shift + Enter starts a new line";
+    }
     match editor.tool() {
         Tool::Select if editor.options().color.is_none() && editor.describe_selection().is_none() => {
             "Click a mark to move or change it"
@@ -978,6 +1087,8 @@ fn texts(list: impl Iterator<Item = String>) -> ModelRc<SharedString> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn ctrl(key: char) -> Shortcut {
@@ -985,13 +1096,91 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_with_several_fingers_does_not_draw() {
+        use TouchPhase::{Ended, Moved, Started};
+        // What a finger does, the fingers of the events that the canvas gets for it, and whether these may draw.
+        let steps: [(TouchPhase, &[i32], bool); 18] = [
+            (Started, &[1], true),
+            (Ended, &[1, 1], true),
+            // A second finger is released. The one that stays presses again, also between two pinches.
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Ended, &[2], false),
+            (Started, &[1, 1], false),
+            (Ended, &[2], false),
+            (Ended, &[2, 2], false),
+            (Started, &[1], true),
+            (Ended, &[1, 1], true),
+            // The second finger is on the toolbar, which gets the events that follow.
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Ended, &[], true),
+            (Ended, &[], true),
+            // Windows takes this touch away, and the mouse works anyway.
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Moved, &[0, 0], true),
+            (Started, &[1], true),
+        ];
+        let mut fingers = Fingers::default();
+        for (step, (phase, events, draws)) in steps.into_iter().enumerate() {
+            fingers.touched(phase);
+            for finger in events {
+                assert_eq!(!fingers.are_several(*finger), draws, "step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_turns_of_the_wheel_add_up_to_one_zoom_step() {
+        assert_eq!(zoom_steps(0.0, NOTCH), (1, 0.0));
+        assert_eq!(zoom_steps(0.0, -2.5 * NOTCH), (-2, -0.5 * NOTCH));
+        let mut turned = 0.0;
+        let mut turn = |dy: f32| {
+            let steps;
+            (steps, turned) = zoom_steps(turned, dy);
+            steps
+        };
+        let steps: Vec<i32> = (0..40).map(|_| turn(1.5)).collect();
+        assert_eq!((steps[..39].iter().sum::<i32>(), steps[39]), (0, 1));
+        // What is left of a turn does not hold up the next one the other way.
+        assert_eq!((turn(59.0), turn(-60.0)), (0, -1));
+    }
+
+    #[test]
+    fn the_hint_tells_how_to_end_a_text() {
+        let image = Bitmap::new(200, 100, vec![255; 200 * 100 * 4]).unwrap();
+        let mut editor = Editor::new(Document::new(Arc::new(image), 1.0), Styles::default());
+        let pointer = Pointer { at: Point::new(50.0, 50.0), shift: false, unit: 1.0 };
+        editor.set_tool(Tool::Text, &MarkText, Duration::ZERO);
+        assert_eq!(hint(&editor), "");
+        editor.pressed(pointer, &MarkText, Duration::ZERO);
+        editor.released(pointer, &MarkText, Duration::ZERO);
+        editor.set_text("Text", &MarkText);
+        assert!(hint(&editor).starts_with("Enter finishes"));
+        // A double click with the Select tool opens the text again.
+        editor.set_tool(Tool::Select, &MarkText, Duration::ZERO);
+        assert!(!hint(&editor).starts_with("Enter finishes"));
+        editor.double_clicked(pointer, &MarkText);
+        assert!(hint(&editor).starts_with("Enter finishes"));
+    }
+
+    #[test]
     fn saving_works_while_typing_but_letters_stay_letters() {
-        assert!(works_while_typing(Action::Save, ctrl('S')));
-        assert!(works_while_typing(Action::CopyAndClose, Shortcut::ctrl(vk::ENTER)));
-        assert!(!works_while_typing(Action::Copy, ctrl('C')));
-        assert!(!works_while_typing(Action::Undo, ctrl('Z')));
-        assert!(!works_while_typing(Action::Tool(Tool::Arrow), Shortcut::plain(u16::from(b'A'))));
-        let alt_gr = Shortcut { alt: true, ..ctrl('E') };
-        assert!(!works_while_typing(Action::ZoomFit, alt_gr));
+        for selects in [false, true] {
+            assert!(works_while_typing(Action::Save, ctrl('S'), selects));
+            assert!(works_while_typing(Action::CopyAndClose, Shortcut::ctrl(vk::ENTER), selects));
+            assert!(!works_while_typing(Action::Undo, ctrl('Z'), selects));
+            assert!(!works_while_typing(Action::Tool(Tool::Arrow), Shortcut::plain(u16::from(b'A')), selects));
+            assert!(!works_while_typing(Action::Copy, Shortcut::plain(u16::from(b'K')), selects));
+            let alt_gr = Shortcut { alt: true, ..ctrl('E') };
+            assert!(!works_while_typing(Action::ZoomFit, alt_gr, selects));
+        }
+    }
+
+    #[test]
+    fn the_copy_key_copies_the_picture_unless_text_is_selected() {
+        assert!(works_while_typing(Action::Copy, ctrl('C'), false));
+        assert!(!works_while_typing(Action::Copy, ctrl('C'), true));
     }
 }

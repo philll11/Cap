@@ -14,7 +14,7 @@ use cap_core::{
     editor::{Editor, Pointer},
     geometry::Point,
     settings::Styles,
-    style::{Color, Size},
+    style::{Color, Rgb, Size},
 };
 
 /// The largest difference per channel, for rounding that differs between processors.
@@ -52,7 +52,7 @@ impl Script {
         self.editor.set_tool(Tool::Select, &MarkText, Duration::ZERO);
         self.editor.set_tool(tool, &MarkText, Duration::ZERO);
         self.editor.set_color(color, Duration::ZERO);
-        self.editor.set_size(size, Duration::ZERO);
+        self.editor.set_size(size, &MarkText, Duration::ZERO);
         self
     }
 
@@ -73,7 +73,7 @@ impl Script {
     }
 
     fn write(&mut self, text: &str) -> &mut Self {
-        self.editor.set_text(text);
+        self.editor.set_text(text, &MarkText);
         self.editor.finish_text(Duration::ZERO);
         self
     }
@@ -172,4 +172,45 @@ fn a_resized_image_looks_like_its_reference() {
 fn an_image_without_marks_is_copied_exactly() {
     let doc = page(333, 77, 1.0);
     assert_eq!(Renderer::new().unwrap().export(&doc).unwrap(), *doc.image);
+}
+
+/// Draws one shape over a white picture, and tells which pixels have its colour.
+fn touched(tool: Tool, size: Size, scale: f32, from: (f32, f32), to: (f32, f32)) -> impl Fn(u32, u32) -> bool {
+    let (width, height) = (200, 120);
+    let white = Bitmap::new(width, height, vec![255; (width * height * 4) as usize]).unwrap();
+    let mut s = Script::new(Document::new(Arc::new(white), scale));
+    let at = |(x, y): (f32, f32)| (x / scale, y / scale);
+    s.style(tool, Color::Red, size).drag(&[at(from), at(to)]);
+    let image = Renderer::new().unwrap().export(s.editor.document()).unwrap();
+    let Rgb(r, g, b) = Color::Red.fill();
+    // Direct2D draws a curve as short lines, which can leave up to a quarter of its outermost pixel free.
+    let is_close = |(a, b): (&u8, u8)| a.abs_diff(b) < 64;
+    move |x, y| image.pixels()[((y * width + x) * 4) as usize..].iter().zip([b, g, r]).all(is_close)
+}
+
+#[test]
+fn a_drag_from_corner_to_corner_frames_the_picture() {
+    for (size, scale) in [(Size::Small, 1.0), (Size::Medium, 1.0), (Size::Large, 2.5)] {
+        let line = (size.outline() * scale) as u32;
+        for tool in [Tool::Rectangle, Tool::Ellipse] {
+            let is_red = touched(tool, size, scale, (0.0, 0.0), (200.0, 120.0));
+            let case = format!("{} of {size:?} at {scale}", tool.name());
+            for depth in 0..line {
+                assert!(is_red(depth, 60) && is_red(199 - depth, 60), "{case}: {depth} from the side");
+                assert!(is_red(100, depth) && is_red(100, 119 - depth), "{case}: {depth} from the top");
+            }
+            assert!(!is_red(line + 1, 60) && !is_red(100, line + 1), "{case}: the line is too wide");
+        }
+    }
+}
+
+#[test]
+fn a_shape_that_is_narrower_than_its_line_can_be_seen() {
+    for tool in [Tool::Rectangle, Tool::Ellipse] {
+        for height in [0.0, 1.0, 4.0, 9.0] {
+            let is_red = touched(tool, Size::Large, 1.0, (40.0, 50.0), (160.0, 50.0 + height));
+            let rows = (0..120).filter(|y| is_red(100, *y)).count();
+            assert!((5..=10).contains(&rows), "{} of height {height}: {rows} rows", tool.name());
+        }
+    }
 }

@@ -8,7 +8,7 @@ mod text;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_core::{
-    document::{Bitmap, Document, Mark, Shape, badge_rect},
+    document::{Bitmap, Document, Mark, Shape, badge_rect, outline},
     geometry::{Point, PxRect, Rect},
     numbering::Label,
     style::{
@@ -139,13 +139,17 @@ impl Renderer {
     fn paint_mark(&self, s: &DrawingSession<'_>, doc: &Document, mark: &Mark) -> Result<()> {
         let scale = doc.scale;
         let fill = s.create_solid_brush(color(mark.color.fill()))?;
-        let (stroke, outline) = (mark.size.stroke() * scale, mark.size.outline() * scale);
+        let (stroke, width) = (mark.size.stroke() * scale, mark.size.outline() * scale);
         match &mark.shape {
             Shape::Arrow { from, to } => self.paint_arrow(s, *from, *to, stroke, &fill)?,
             Shape::Line { from, to } => s.draw_line_styled(v(*from), v(*to), &fill, stroke, &self.round),
-            Shape::Rectangle(r) => s.draw_rounded_rect(&rounded(r, CORNER_RADIUS * scale), &fill, outline),
+            Shape::Rectangle(r) => {
+                s.draw_rounded_rect(&rounded(&outline(r, width), CORNER_RADIUS * scale), &fill, width);
+            }
             Shape::Ellipse(r) => {
-                s.draw_ellipse(&Ellipse::new(v(r.center()), r.width() / 2.0, r.height() / 2.0), &fill, outline);
+                let line = outline(r, width);
+                let ellipse = Ellipse::new(v(line.center()), line.width() / 2.0, line.height() / 2.0);
+                s.draw_ellipse(&ellipse, &fill, width);
             }
             Shape::Pen(points) => {
                 if let Some(path) = self.smooth_path(points)? {

@@ -183,6 +183,7 @@ export component NumberField {
     in property <string> value;
     in property <length> text-space: 1px + 2.5rem;
     out property <bool> has-focus: edit.has-focus;
+    out property <bool> has-selection: edit.has-focus && edit.cursor-position-byte-offset != edit.anchor-position-byte-offset;
     callback typed(text: string);
     callback done();
     // The keyboard went elsewhere.
@@ -197,7 +198,15 @@ export component NumberField {
     accessible-value: edit.text;
     accessible-action-set-value(text) => {
         edit.text = text;
+        root.take(text);
+    }
+
+    function take(text: string) {
         root.typed(text);
+        // The value stays where it is when the number is too large, and the field has to show that.
+        if text.to-float() > root.value.to-float() {
+            edit.text = root.value;
+        }
     }
 
     Rectangle {
@@ -223,7 +232,7 @@ export component NumberField {
         vertical-alignment: TextVerticalAlignment.center;
         color: Palette.foreground;
         edited => {
-            root.typed(self.text);
+            root.take(self.text);
         }
         accepted => {
             root.done();
