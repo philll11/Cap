@@ -45,8 +45,9 @@ use crate::{
 
 /// Another program can hold a shortcut for a moment while Windows starts.
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
-/// The menu and the list of hidden icons fade out, and must not be in the picture.
-const TRAY_FADE: Duration = Duration::from_millis(250);
+/// The list of hidden icons and the chosen row of the menu fade out, and must not be in the picture.
+/// Windows shows that row for about a third of a second after the click.
+const TRAY_FADE: Duration = Duration::from_millis(500);
 /// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
 const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long nothing has to be captured or closed before the program gives memory back.
