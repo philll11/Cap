@@ -1,12 +1,12 @@
-//! Types into the fields of the editor window, without a screen.
+//! Uses the controls of the editor window, without a screen.
 
 use std::{cell::RefCell, rc::Rc};
 
-use cap::EditorWindow;
+use cap::{CloseAnswer, EditorWindow, PointerStep};
 use slint::{
-    ComponentHandle, PhysicalSize, SharedString,
+    ComponentHandle, LogicalPosition, PhysicalSize, SharedString,
     platform::{
-        Key, Platform, PlatformError, WindowAdapter, WindowEvent,
+        Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     },
 };
@@ -78,6 +78,28 @@ fn the_copy_key_belongs_to_a_field_only_while_its_number_is_selected() {
     assert!(ui.get_has_selected_text());
     press(&ui, "1");
     assert!(!ui.get_has_selected_text());
+}
+
+#[test]
+fn the_question_keeps_the_mouse_and_the_keyboard_to_itself() {
+    let ui = open();
+    let (steps, answers) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let (seen, given) = (steps.clone(), answers.clone());
+    ui.on_pointer(move |step, _, _, _, _, _| seen.borrow_mut().push(step));
+    ui.on_answered(move |answer| given.borrow_mut().push(answer));
+    let (position, button) = (LogicalPosition::new(50.0, 400.0), PointerEventButton::Left);
+    let pressed = || ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+    let released = || ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+
+    pressed();
+    ui.invoke_ask_to_close();
+    released();
+    pressed();
+    released();
+    steps.borrow_mut().retain(|step| *step != PointerStep::Move);
+    assert_eq!(*steps.borrow(), [PointerStep::Down, PointerStep::Cancel]);
+    press(&ui, Key::Return);
+    assert_eq!(*answers.borrow(), [CloseAnswer::CopyAndClose]);
 }
 
 #[test]
