@@ -158,13 +158,19 @@ pub fn run(launch: &Launch, instance: &str) -> std::result::Result<(), Box<dyn s
 /// Puts back what the program changed in Windows. The uninstaller asks for it.
 pub fn undo_windows_changes(launch: &Launch) {
     let Ok(folders) = Folders::new(launch.data_dir.as_deref()) else { return };
-    if let Loaded::Fine(mut settings) = Settings::load(&folders.settings)
-        && settings.took_print_screen
-        && print_screen::set_windows_has_it(true).is_ok()
-    {
-        settings.took_print_screen = false;
-        let _ = settings.save(&folders.settings);
+    let (Loaded::Fine(mut settings) | Loaded::Damaged { mut settings, .. }) = Settings::load(&folders.settings) else {
+        return;
+    };
+    // Without an answer there is nothing to undo, and no reason to leave a file behind.
+    if !settings.welcomed && !settings.took_print_screen {
+        return;
     }
+    if settings.took_print_screen && print_screen::set_windows_has_it(true).is_ok() {
+        settings.took_print_screen = false;
+    }
+    // The uninstaller also removes the start at sign-in, so the next installation has to ask about both again.
+    settings.welcomed = false;
+    let _ = settings.save(&folders.settings);
 }
 
 /// Asks Windows to start the program again when an installer stopped it to replace it.
@@ -918,4 +924,39 @@ fn leave_tray(action: Action, clicked: Instant) {
     capture::leave_taskbar();
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
     Timer::single_shot(pause, move || with(|app| app.capture(action)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the part of the uninstaller for a folder that holds `settings`, and returns what the file says afterwards.
+    ///
+    /// The settings must not claim Print Screen, because that would change Windows itself.
+    fn uninstalled(name: &str, settings: Option<&str>) -> Option<String> {
+        let folder = std::env::temp_dir().join(format!("cap-uninstall-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.toml");
+        if let Some(settings) = settings {
+            std::fs::write(&file, settings).unwrap();
+        }
+        undo_windows_changes(&Launch { uninstall: true, data_dir: Some(folder.clone()), ..Launch::default() });
+        let left = std::fs::read_to_string(&file).ok();
+        std::fs::remove_dir_all(&folder).unwrap();
+        left
+    }
+
+    #[test]
+    fn a_new_installation_asks_its_questions_again() {
+        for (name, settings) in [("fine", "welcomed = true\n"), ("damaged", "welcomed = true\nstyles = 5\n")] {
+            let left = uninstalled(name, Some(&format!("folder = \"D:/Shots\"\n{settings}"))).unwrap();
+            assert!(left.contains("welcomed = false") && left.contains("D:/Shots"), "{name}:\n{left}");
+        }
+    }
+
+    #[test]
+    fn uninstalling_leaves_no_settings_behind_that_nobody_made() {
+        assert_eq!(uninstalled("unused", None), None);
+    }
 }
