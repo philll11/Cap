@@ -208,6 +208,10 @@ export component EditorWindow inherits Window {
     // Read out by screen readers, and not shown.
     in property <string> announcement;
 
+    // Windows does not let the window become smaller than this.
+    out property <length> least-width: max(toolbar.min-width, options.min-width);
+    out property <length> least-height: 420px;
+
     in-out property <bool> asks-to-close;
 
     out property <bool> canvas-has-keys: canvas-scope.has-focus;
@@ -269,8 +273,8 @@ export component EditorWindow inherits Window {
     icon: @image-url("../assets/cap.svg");
     default-font-size: root.text-size;
     background: Palette.background;
-    min-width: max(880px, toolbar.min-width, options.min-width);
-    min-height: 420px;
+    min-width: root.least-width;
+    min-height: root.least-height;
 
     property <[image]> tool-icons: [
         @image-url("icons/select.svg"),

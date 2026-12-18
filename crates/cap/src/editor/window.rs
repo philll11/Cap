@@ -107,7 +107,8 @@ impl EditorWindow {
         let doc = Document::new(picture.image.clone(), picture.scale);
         let ui = Ui::new()?;
         ui.set_text_size(windowing::text_size());
-        let area = opening_area(&picture.area, others);
+        let least = (ui.get_least_width(), ui.get_least_height());
+        let area = opening_area(&picture.area, least, others);
         windowing::place(ui.window(), &area);
 
         let size = (area.width(), area.height());

@@ -79,3 +79,10 @@ fn the_copy_key_belongs_to_a_field_only_while_its_number_is_selected() {
     press(&ui, "1");
     assert!(!ui.get_has_selected_text());
 }
+
+#[test]
+fn the_window_fits_on_a_small_screen() {
+    // 1280 pixels at 150%.
+    let width = open().get_least_width();
+    assert!(width <= 853.0, "the controls need {width}");
+}
