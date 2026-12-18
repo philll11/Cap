@@ -442,8 +442,11 @@ fn the_next_number_stays_under_the_pointer_while_zooming() {
     press(&[u16::from(b'N')]);
     point_at(far);
     let small = until("the picture at its own size", || {
+        let seen = look_at(near);
+        // A window that has just opened can still fade in.
+        sleep(Duration::from_millis(100));
         // Neighbours differ in the pattern, and not in an empty window.
-        Some(look_at(near)).filter(|seen| seen.windows(2).all(|two| two[0] != two[1]))
+        (look_at(near) == seen && seen.windows(2).all(|two| two[0] != two[1])).then_some(seen)
     });
     press(&[CTRL, PLUS]);
     let large = until("a larger picture", || Some(look_at(near)).filter(|seen| *seen != small));
