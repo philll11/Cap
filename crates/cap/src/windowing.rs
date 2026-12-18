@@ -128,13 +128,14 @@ pub fn show_centred(window: &Window, size: (f32, f32)) -> Result<(), slint::Plat
     let WorkArea { area, scale } = WorkArea::at(pointer());
     let centre = |width: f32, height: f32| {
         let left = area.left + ((area.width() as f32 - width) / 2.0) as i32;
-        let top = area.top + ((area.height() as f32 - height) / 2.0) as i32;
+        let top = area.top + ((area.height() as f32 - height - FRAME * scale) / 2.0) as i32;
         window.set_position(PhysicalPosition::new(left.max(area.left), top.max(area.top)));
     };
     centre(size.0 * scale, size.1 * scale);
     window.show()?;
-    let shown = window.size();
-    centre(shown.width as f32, shown.height as f32);
+    // Slint can make the window later than this, and until then it counts with a scale of its own.
+    let shown = window.size().to_logical(window.scale_factor());
+    centre(shown.width * scale, shown.height * scale);
     bring_to_front(window);
     Ok(())
 }
