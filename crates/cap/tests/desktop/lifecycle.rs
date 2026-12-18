@@ -64,6 +64,15 @@ fn damaged_settings_are_set_aside() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn damaged_settings_are_told_before_a_shortcut_that_does_not_work() {
+    let _turn = desktop();
+    let _taken = Taken::new(F20);
+    let cap = Cap::start("damaged-taken", "styles = 5\n");
+    cap.wait_until_it_says("Some settings could not be read. The old file was kept as settings.damaged.toml.");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn a_second_start_opens_the_preferences() {
     let _turn = desktop();
     let mut cap = Cap::start("second", "");

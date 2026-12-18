@@ -552,8 +552,8 @@ impl App {
         if !self.settings.borrow().welcomed {
             return self.open_welcome();
         }
-        // A message about damaged settings appears only once, and says by itself that the program runs.
-        if self.tell_about_trouble(false) || self.notices.is_open() {
+        // A message about damaged settings appears only once, while the others come back at the next start.
+        if self.notices.is_open() || self.tell_about_trouble(false) {
             return;
         }
         let text = match self.working_keys(Action::Capture) {
