@@ -159,6 +159,30 @@ pub fn click(at: Point) {
     mouse(MOUSEEVENTF_LEFTUP);
 }
 
+/// Presses the left button where the pointer is.
+pub fn hold() {
+    mouse(MOUSEEVENTF_LEFTDOWN);
+}
+
+pub fn let_go() {
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
+pub fn right_click() {
+    mouse(MOUSEEVENTF_RIGHTDOWN);
+    mouse(MOUSEEVENTF_RIGHTUP);
+}
+
+/// Turns the wheel `times` times while Ctrl is held. One notch of a mouse wheel is 120.
+pub fn turn_wheel_with_ctrl(amount: i32, times: usize) {
+    send(&[key(CTRL, KEYBD_EVENT_FLAGS::default())]);
+    for _ in 0..times {
+        let mi = MOUSEINPUT { dwFlags: MOUSEEVENTF_WHEEL, mouseData: amount as u32, ..Default::default() };
+        send(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }]);
+    }
+    send(&[key(CTRL, KEYEVENTF_KEYUP)]);
+}
+
 pub fn drag(from: Point, to: Point) {
     const STEPS: i32 = 8;
     point_at(from);
@@ -228,6 +252,19 @@ pub fn focus(window: &Found) {
         click((x, to_screen(window.handle, (0, -12)).1));
         sleep(Duration::from_millis(100));
         window.has_focus().then_some(())
+    });
+}
+
+/// Waits until the control that a screen reader would call `name` has the keyboard.
+pub fn wait_for_keys(name: &str) {
+    until(&format!("the keyboard is in {name}"), || {
+        // SAFETY: as in `control`.
+        let focused = unsafe {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
+            automation.GetFocusedElement().and_then(|part| part.CurrentName()).ok()?
+        };
+        (focused == *name).then_some(())
     });
 }
 
@@ -323,6 +360,14 @@ impl Cap {
         files.map(|file| file.expect("read the folder").path()).collect()
     }
 
+    /// Waits for a complete picture in the screenshots folder.
+    pub fn saved_file(&self) -> PathBuf {
+        let is_complete = |file: &PathBuf| {
+            file.extension().is_some_and(|e| e == "png") && fs::metadata(file).is_ok_and(|file| file.len() > 0)
+        };
+        until("a saved picture", || self.shots().into_iter().find(is_complete))
+    }
+
     pub fn is_running(&mut self) -> bool {
         self.process.try_wait().expect("ask for the process").is_none()
     }
@@ -351,6 +396,57 @@ impl Cap {
     /// Starts `--quit`, which waits while the program asks about marks.
     pub fn ask_to_quit(&self) -> Asking {
         Asking(Self::command(&self.folder).arg("--quit").spawn().expect("start the program again"))
+    }
+
+    /// The hidden window that receives what Windows and other copies of the program send.
+    fn host(&self) -> HWND {
+        let name = HSTRING::from(cap::instance::name(Some(&self.folder)));
+        // SAFETY: the text outlives the call.
+        unsafe { FindWindowW(&name, None).expect("find the program") }
+    }
+
+    /// Ends the session as Windows does when it does not take no for an answer.
+    pub fn end_the_session(&self) {
+        // SAFETY: the message has no pointers.
+        unsafe { SendMessageW(self.host(), WM_ENDSESSION, Some(WPARAM(1)), None) };
+    }
+
+    /// Asks every window of the program to close, also the hidden ones.
+    pub fn close_all_windows(&self) {
+        let mut window = None;
+        // SAFETY: plain calls. A window that closes in between only ends the search.
+        unsafe {
+            while let Ok(next) = FindWindowExW(None, window, None, None) {
+                let mut owner = 0;
+                GetWindowThreadProcessId(next, Some(&mut owner));
+                if owner == self.process.id() {
+                    let _ = PostMessageW(Some(next), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                window = Some(next);
+            }
+        }
+    }
+
+    /// Makes the running copy look like a version that does not exist.
+    pub fn pose_as_another_version(&self) {
+        let title = HSTRING::from("Cap Screenshot 0.0.1");
+        // SAFETY: Windows copies the text to the other program, and the call returns after that.
+        unsafe { SendMessageW(self.host(), WM_SETTEXT, None, Some(LPARAM(title.as_ptr() as isize))) };
+    }
+
+    /// Starts another copy without any task, as a double click does.
+    pub fn start_by_hand(&self) -> Self {
+        let process = Self::command(&self.folder).spawn().expect("start the program again");
+        Self { process, folder: self.folder.clone() }
+    }
+
+    pub fn wait_until_ended(&mut self) {
+        until("the program ends", || (!self.is_running()).then_some(()));
+    }
+
+    /// Waits until a window of the program shows this text.
+    pub fn wait_until_it_says(&self, text: &str) {
+        until(text, || self.windows().iter().find_map(|window| window.control(text)));
     }
 
     /// Asks what Windows asks before it shuts down.
@@ -448,6 +544,25 @@ pub fn is_free(code: u16) -> bool {
     }
 }
 
+/// A shortcut that another program holds, until it is dropped.
+pub struct Taken(i32);
+
+impl Taken {
+    pub fn new(code: u16) -> Self {
+        const ID: i32 = 2;
+        // SAFETY: a plain call for this thread.
+        unsafe { RegisterHotKey(None, ID, Default::default(), u32::from(code)).expect("the shortcut is free") };
+        Self(ID)
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        // SAFETY: the shortcut was registered on this thread.
+        let _ = unsafe { UnregisterHotKey(None, self.0) };
+    }
+}
+
 // Something to take a picture of
 
 /// A window in which every pixel has its own colour, so that a picture of it shows the slightest shift.
@@ -473,6 +588,17 @@ impl Board {
     /// Brings the window to the front and gives it the keyboard.
     pub fn focus(&self) {
         focus(&Found { handle: self.window, title: String::new(), class: String::new() });
+    }
+
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { GetForegroundWindow() == self.window }
+    }
+
+    /// Moves the window, and puts it in front of all others from then on.
+    pub fn keep_on_top_at(&self, (x, y): Point) {
+        // SAFETY: a plain call.
+        unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE) }.expect("move the window");
     }
 
     /// A pixel of the pattern as a place on the screen.
@@ -630,112 +756,6 @@ fn read_clipboard() -> Option<Bitmap> {
     }
 }
 
-/// Reads a PNG file into blue, green, red and alpha.
-pub fn decode(bytes: &[u8]) -> Bitmap {
-    let mut reader = ::png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("read the picture");
-    let mut pixels = vec![0; reader.output_buffer_size().expect("the picture fits in memory")];
-    let frame = reader.next_frame(&mut pixels).expect("read the pixels");
-    pixels.truncate(frame.buffer_size());
-    let pixels = match frame.color_type {
-        ::png::ColorType::Rgb => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect(),
-        ::png::ColorType::Rgba => pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
-        other => panic!("Cap does not write {other:?}"),
-    };
-    Bitmap::new(frame.width, frame.height, pixels).expect("the size fits the pixels")
-}
-
-/// Blue, green, red and alpha of one pixel of a picture.
-pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
-    &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
-}
-
-// What other programs do to this one
-
-impl Cap {
-    /// The hidden window that receives what Windows and other copies of the program send.
-    fn host(&self) -> HWND {
-        let name = HSTRING::from(cap::instance::name(Some(&self.folder)));
-        // SAFETY: the text outlives the call.
-        unsafe { FindWindowW(&name, None).expect("find the program") }
-    }
-
-    /// Ends the session as Windows does when it does not take no for an answer.
-    pub fn end_the_session(&self) {
-        // SAFETY: the message has no pointers.
-        unsafe { SendMessageW(self.host(), WM_ENDSESSION, Some(WPARAM(1)), None) };
-    }
-
-    /// Asks every window of the program to close, also the hidden ones.
-    pub fn close_all_windows(&self) {
-        let mut window = None;
-        // SAFETY: plain calls. A window that closes in between only ends the search.
-        unsafe {
-            while let Ok(next) = FindWindowExW(None, window, None, None) {
-                let mut owner = 0;
-                GetWindowThreadProcessId(next, Some(&mut owner));
-                if owner == self.process.id() {
-                    let _ = PostMessageW(Some(next), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-                window = Some(next);
-            }
-        }
-    }
-
-    /// Makes the running copy look like a version that does not exist.
-    pub fn pose_as_another_version(&self) {
-        let title = HSTRING::from("Cap Screenshot 0.0.1");
-        // SAFETY: Windows copies the text to the other program, and the call returns after that.
-        unsafe { SendMessageW(self.host(), WM_SETTEXT, None, Some(LPARAM(title.as_ptr() as isize))) };
-    }
-
-    /// Starts another copy without any task, as a double click does.
-    pub fn start_by_hand(&self) -> Self {
-        let process = Self::command(&self.folder).spawn().expect("start the program again");
-        Self { process, folder: self.folder.clone() }
-    }
-
-    pub fn wait_until_ended(&mut self) {
-        until("the program ends", || (!self.is_running()).then_some(()));
-    }
-
-    /// Waits until a window of the program shows this text.
-    pub fn wait_until_it_says(&self, text: &str) {
-        until(text, || self.windows().iter().find_map(|window| window.control(text)));
-    }
-}
-
-/// A shortcut that another program holds, until it is dropped.
-pub struct Taken(i32);
-
-impl Taken {
-    pub fn new(code: u16) -> Self {
-        const ID: i32 = 2;
-        // SAFETY: a plain call for this thread.
-        unsafe { RegisterHotKey(None, ID, Default::default(), u32::from(code)).expect("the shortcut is free") };
-        Self(ID)
-    }
-}
-
-impl Drop for Taken {
-    fn drop(&mut self) {
-        // SAFETY: the shortcut was registered on this thread.
-        let _ = unsafe { UnregisterHotKey(None, self.0) };
-    }
-}
-
-/// Waits until the control that a screen reader would call `name` has the keyboard.
-pub fn wait_for_keys(name: &str) {
-    until(&format!("the keyboard is in {name}"), || {
-        // SAFETY: as in `control`.
-        let focused = unsafe {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
-            automation.GetFocusedElement().and_then(|part| part.CurrentName()).ok()?
-        };
-        (focused == *name).then_some(())
-    });
-}
-
 /// Empties the clipboard, as another program does before it copies something.
 pub fn empty_the_clipboard() {
     let _open = HeldClipboard::take();
@@ -761,43 +781,23 @@ impl Drop for HeldClipboard {
     }
 }
 
-impl Board {
-    pub fn has_focus(&self) -> bool {
-        // SAFETY: a plain query.
-        unsafe { GetForegroundWindow() == self.window }
-    }
-
-    /// Moves the window, and puts it in front of all others from then on.
-    pub fn keep_on_top_at(&self, (x, y): Point) {
-        // SAFETY: a plain call.
-        unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE) }.expect("move the window");
-    }
+/// Reads a PNG file into blue, green, red and alpha.
+pub fn decode(bytes: &[u8]) -> Bitmap {
+    let mut reader = ::png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("read the picture");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("the picture fits in memory")];
+    let frame = reader.next_frame(&mut pixels).expect("read the pixels");
+    pixels.truncate(frame.buffer_size());
+    let pixels = match frame.color_type {
+        ::png::ColorType::Rgb => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect(),
+        ::png::ColorType::Rgba => pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+        other => panic!("Cap does not write {other:?}"),
+    };
+    Bitmap::new(frame.width, frame.height, pixels).expect("the size fits the pixels")
 }
 
-impl Cap {
-    /// Waits for a complete picture in the screenshots folder.
-    pub fn saved_file(&self) -> PathBuf {
-        let is_complete = |file: &PathBuf| {
-            file.extension().is_some_and(|e| e == "png") && fs::metadata(file).is_ok_and(|file| file.len() > 0)
-        };
-        until("a saved picture", || self.shots().into_iter().find(is_complete))
-    }
-}
-
-// Drags in single steps
-
-/// Presses the left button where the pointer is.
-pub fn hold() {
-    mouse(MOUSEEVENTF_LEFTDOWN);
-}
-
-pub fn let_go() {
-    mouse(MOUSEEVENTF_LEFTUP);
-}
-
-pub fn right_click() {
-    mouse(MOUSEEVENTF_RIGHTDOWN);
-    mouse(MOUSEEVENTF_RIGHTUP);
+/// Blue, green, red and alpha of one pixel of a picture.
+pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
+    &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
 }
 
 /// The columns and the rows, from the first to the last, in which two pictures of the same size differ.
@@ -809,18 +809,6 @@ pub fn difference(a: &Bitmap, b: &Bitmap) -> (RangeInclusive<u32>, RangeInclusiv
     let (width, height) = (a.width(), a.height());
     let columns = range(width, &|x| (0..height).any(|y| pixel(a, x, y) != pixel(b, x, y)));
     (columns, range(height, &|y| (0..width).any(|x| pixel(a, x, y) != pixel(b, x, y))))
-}
-
-// Looking closely
-
-/// Turns the wheel `times` times while Ctrl is held. One notch of a mouse wheel is 120.
-pub fn turn_wheel_with_ctrl(amount: i32, times: usize) {
-    send(&[key(CTRL, KEYBD_EVENT_FLAGS::default())]);
-    for _ in 0..times {
-        let mi = MOUSEINPUT { dwFlags: MOUSEEVENTF_WHEEL, mouseData: amount as u32, ..Default::default() };
-        send(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }]);
-    }
-    send(&[key(CTRL, KEYEVENTF_KEYUP)]);
 }
 
 /// The pixels of a small square around a place on the screen, without the pointer.
