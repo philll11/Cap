@@ -614,9 +614,11 @@ impl App {
 
     /// Lets go of a window that is closing. Slint still uses it while it handles the click.
     pub fn forget_preferences(&self) {
-        let closed = self.preferences.take();
-        later(move || drop(closed));
         self.key_test.set(None);
+        if let Some(preferences) = self.preferences.take() {
+            preferences.close();
+            later(move || drop(preferences));
+        }
     }
 
     pub fn forget_welcome(&self) {
@@ -742,9 +744,14 @@ impl App {
     fn go_on_quitting(&self) {
         let editors = self.editors.borrow().clone();
         if editors.is_empty() {
-            // The last saves can take a while, and the icon does not answer during that time.
+            // The last saves can take a while, and nothing on the screen answers during that time.
             let _ = self.tray.hide();
-            let _ = slint::quit_event_loop();
+            self.notices.hide();
+            self.forget_preferences();
+            self.forget_welcome();
+            self.forget_about();
+            // The event loop needs one more turn to take them off the screen.
+            later(|| drop(slint::quit_event_loop()));
             return;
         }
         // An editor that is leaving closes by itself, and then leads back here.

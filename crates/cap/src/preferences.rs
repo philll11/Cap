@@ -98,6 +98,10 @@ impl Preferences {
         windowing::bring_to_front(self.ui.window());
     }
 
+    pub fn close(&self) {
+        let _ = self.ui.hide();
+    }
+
     fn connect(self: &Rc<Self>) {
         macro_rules! on {
             ($register:ident, |$window:ident, $app:ident $(, $argument:ident)*| $body:expr) => {{
