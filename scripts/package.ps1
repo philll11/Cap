@@ -61,5 +61,6 @@ Compress-Archive $portable "$dist\Cap-$version-portable-x64.zip"
 Compress-Archive 'target\release\cap_snip.pdb' "$dist\Cap-$version-symbols-x64.zip"
 
 $sums = Get-ChildItem $dist | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_).Hash.ToLower(), $_.Name }
-Set-Content "$dist\SHA256SUMS.txt" $sums
+# sha256sum does not accept Windows line endings.
+Set-Content "$dist\SHA256SUMS.txt" (($sums -join "`n") + "`n") -NoNewline
 Get-ChildItem $dist | Format-Table Name, Length
