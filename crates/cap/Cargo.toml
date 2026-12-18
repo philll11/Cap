@@ -36,7 +36,7 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 windows-canvas = "0.101.0"
 windows-numerics = "0.101.0"
 windows-registry = "0.101.0"
-windows-text = "0.101.0"
+windows-text = "0.102.0"
 
 [dependencies.windows]
 version = "0.101.0"
