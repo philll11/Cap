@@ -38,10 +38,14 @@ export component Card inherits Window {
     touch := TouchArea {
         content := HorizontalLayout {
             padding: 12px;
+            padding-left: root.has-picture ? 12px : 0px;
             spacing: 12px;
 
-            if root.has-picture: Rectangle {
-                width: 96px;
+            // Not an `if`: Slint leaves that out of the height until the card is shown, and its place depends on it.
+            Rectangle {
+                width: root.has-picture ? 96px : 0px;
+                // Or an upright picture would make the card taller.
+                preferred-height: 64px;
                 border-radius: 4px;
                 background: Palette.alternate-background;
                 clip: true;
