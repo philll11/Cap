@@ -978,3 +978,20 @@ fn ending_a_drag_leaves_a_text_open() {
     e.finish_gesture(M, T0);
     assert!(e.typing().is_some());
 }
+
+#[test]
+fn an_abandoned_drag_leaves_nothing_behind() {
+    for tool in [Tool::Number, Tool::Text, Tool::Arrow] {
+        let mut e = editor(tool);
+        e.pressed(pointer(100.0, 100.0), M, T0);
+        e.moved(pointer(130.0, 100.0), M);
+        e.abandon_gesture();
+        e.released(pointer(130.0, 100.0), M, T0);
+        assert!(!has_marks(&e) && e.typing().is_none() && !e.can_undo(), "{}", tool.name());
+    }
+    let mut e = editor(Tool::Text);
+    click(&mut e, 100.0, 100.0);
+    e.set_text("Not finished", M);
+    e.abandon_gesture();
+    assert!(e.typing().is_some(), "a text is not a drag");
+}

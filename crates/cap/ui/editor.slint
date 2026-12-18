@@ -221,7 +221,7 @@ export component EditorWindow inherits Window {
     callback choose-percentage(percentage: int);
     callback choose-screen-size();
     callback pressed(button: EditorButton);
-    callback pointer(step: PointerStep, button: PointerEventButton, x: length, y: length, shift: bool);
+    callback pointer(step: PointerStep, button: PointerEventButton, finger: int, x: length, y: length, shift: bool);
     callback pointer-left();
     callback double-clicked(x: length, y: length);
     callback scrolled(x: length, y: length, dx: length, dy: length, control: bool, shift: bool);
@@ -660,13 +660,13 @@ export component EditorWindow inherits Window {
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down {
                         canvas-scope.focus();
-                        root.pointer(PointerStep.down, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.down, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else if event.kind == PointerEventKind.up {
-                        root.pointer(PointerStep.up, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.up, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else if event.kind == PointerEventKind.move {
-                        root.pointer(PointerStep.move, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.move, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     } else {
-                        root.pointer(PointerStep.cancel, event.button, self.mouse-x, self.mouse-y, event.modifiers.shift);
+                        root.pointer(PointerStep.cancel, event.button, event.touch-finger-id, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     }
                 }
                 double-clicked => {

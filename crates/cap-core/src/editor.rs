@@ -269,6 +269,13 @@ impl Editor {
         self.selection = self.selection.filter(|id| exists(self.document(), *id));
     }
 
+    /// Ends and forgets a drag that was not meant as one.
+    pub fn abandon_gesture(&mut self) {
+        if self.gesture != Gesture::None {
+            self.abandon();
+        }
+    }
+
     pub fn escape(&mut self, now: Duration) -> Escape {
         if self.gesture != Gesture::None {
             self.abandon();

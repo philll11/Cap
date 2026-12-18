@@ -80,6 +80,7 @@ pub struct EditorWindow {
     /// Where the pointer was when it last moved the image, while it does.
     panning: Cell<Option<Point>>,
     space_is_down: Cell<bool>,
+    fingers: RefCell<Fingers>,
     /// The styles that this window last passed on to the settings.
     remembered: RefCell<Styles>,
     /// How many copies and saves have started, and how many of them have not ended.
@@ -119,6 +120,7 @@ impl EditorWindow {
             started: Instant::now(),
             panning: Cell::new(None),
             space_is_down: Cell::new(false),
+            fingers: RefCell::default(),
             remembered: RefCell::new(settings.styles.clone()),
             started_jobs: Cell::new(0),
             running_jobs: Cell::new(0),
@@ -181,9 +183,19 @@ impl EditorWindow {
         on!(on_choose_percentage, |w, percentage| w.resize_to_percentage(percentage as u32));
         on!(on_choose_screen_size, |w| w.resize_to_screen_size());
         on!(on_pressed, |w, button| w.button(button));
-        on!(on_pointer, |w, step, button, x, y, shift| w.pointer(step, button, x, y, shift));
+        on!(on_pointer, |w, step, button, finger, x, y, shift| {
+            if w.fingers.borrow_mut().are_several(step, finger) {
+                w.ignore_touch();
+            } else {
+                w.pointer(step, button, x, y, shift);
+            }
+        });
         on!(on_pointer_left, |w| w.pointer_left());
-        on!(on_double_clicked, |w, x, y| w.double_clicked(x, y));
+        on!(on_double_clicked, |w, x, y| {
+            if !w.fingers.borrow().several {
+                w.double_clicked(x, y);
+            }
+        });
         on!(on_scrolled, |w, x, y, dx, dy, control, shift| w.scrolled(x, y, (dx, dy), control, shift));
         on!(on_canvas_changed, |w| w.canvas_changed());
         on!(on_text_changed, |w| w.text_changed());
@@ -387,6 +399,13 @@ impl EditorWindow {
     fn let_go(&self) {
         self.panning.set(None);
         self.editor.borrow_mut().finish_gesture(&MarkText, self.now());
+    }
+
+    /// The first finger turned out to belong to a gesture with more fingers, such as a pinch.
+    fn ignore_touch(&self) {
+        self.panning.set(None);
+        self.editor.borrow_mut().abandon_gesture();
+        self.refresh();
     }
 
     fn pointer_left(&self) {
@@ -915,6 +934,30 @@ impl Job {
     }
 }
 
+/// Tells a touch with one finger, which works like a mouse, from one with more.
+///
+/// Slint reports a second finger as a release by that finger. When one of them leaves, it presses again with the
+/// finger that stays. In between, the pointer can leave the canvas, which therefore says nothing about the touch.
+#[derive(Debug, Default)]
+struct Fingers {
+    /// The finger of the last press. A mouse has the number 0.
+    pressed: i32,
+    several: bool,
+}
+
+impl Fingers {
+    /// Takes in an event, and returns whether it belongs to a touch with several fingers.
+    fn are_several(&mut self, step: PointerStep, finger: i32) -> bool {
+        match step {
+            PointerStep::Down => self.pressed = finger,
+            PointerStep::Up if finger != self.pressed => self.several = true,
+            PointerStep::Up => return std::mem::take(&mut self.several),
+            PointerStep::Move | PointerStep::Cancel => {}
+        }
+        self.several
+    }
+}
+
 /// Which commands keep working while a text or a field has the keyboard.
 fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
     let is_command = matches!(
@@ -967,6 +1010,27 @@ mod tests {
 
     fn ctrl(key: char) -> Shortcut {
         Shortcut::ctrl(key as u16)
+    }
+
+    /// What the editor gets to see of the events that Slint makes from a touch.
+    fn left_over(events: &[(PointerStep, i32)]) -> Vec<(PointerStep, i32)> {
+        let mut fingers = Fingers::default();
+        events.iter().copied().filter(|(step, finger)| !fingers.are_several(*step, *finger)).collect()
+    }
+
+    #[test]
+    fn a_touch_with_several_fingers_does_not_draw() {
+        use PointerStep::{Down, Move, Up};
+        let one = [(Down, 1), (Move, 1), (Up, 1)];
+        assert_eq!(left_over(&one), one);
+        let mouse = [(Down, 0), (Up, 0), (Move, 0)];
+        assert_eq!(left_over(&mouse), mouse);
+        // The second finger lands, the first one leaves, and the second one leaves later.
+        let pinch = [(Down, 1), (Up, 2), (Move, 2), (Down, 2), (Move, 2), (Up, 2)];
+        assert_eq!(left_over(&[&pinch[..], &one].concat()), [&pinch[..1], &one].concat());
+        // Between the two pinches, one finger stays on the screen.
+        let twice = [(Down, 1), (Up, 2), (Down, 1), (Up, 2), (Down, 1), (Up, 1)];
+        assert_eq!(left_over(&[&twice[..], &one].concat()), [&twice[..1], &one].concat());
     }
 
     #[test]
