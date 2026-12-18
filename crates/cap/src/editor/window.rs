@@ -986,9 +986,13 @@ impl Fingers {
         }
     }
 
-    /// Whether an event of the pointer belongs to a touch with several fingers. The mouse has the number 0.
+    /// Whether an event of the pointer belongs to a touch with several fingers.
     fn are_several(&mut self, finger: i32) -> bool {
-        self.several &= finger != 0 || self.down > 0;
+        // The mouse has the number 0. It starts afresh, because the end of a touch that Windows takes away is not
+        // reported.
+        if finger == 0 {
+            *self = Self::default();
+        }
         self.several
     }
 }
@@ -1067,7 +1071,7 @@ mod tests {
 
     #[test]
     fn a_touch_with_several_fingers_does_not_draw() {
-        use TouchPhase::{Ended, Started};
+        use TouchPhase::{Ended, Moved, Started};
         // What a finger does, the fingers of the events that the canvas gets for it, and whether these may draw.
         let steps: [(TouchPhase, &[i32], bool); 18] = [
             (Started, &[1], true),
@@ -1086,11 +1090,11 @@ mod tests {
             (Started, &[2, 2], false),
             (Ended, &[], true),
             (Ended, &[], true),
+            // Windows takes this touch away, and the mouse works anyway.
             (Started, &[1], true),
             (Started, &[2, 2], false),
-            (Ended, &[], true),
-            // The mouse works again without another touch.
-            (Ended, &[0, 0], true),
+            (Moved, &[0, 0], true),
+            (Started, &[1], true),
         ];
         let mut fingers = Fingers::default();
         for (step, (phase, events, draws)) in steps.into_iter().enumerate() {
