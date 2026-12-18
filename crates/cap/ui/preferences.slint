@@ -96,7 +96,9 @@ component Recorder {
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if !root.shortcut.is-recording && (event.text == Key.Space || event.text == Key.Return) {
+            // A shortcut such as Ctrl + Enter ends the recording while its keys are still held.
+            let is-plain = !event.repeat && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift;
+            if !root.shortcut.is-recording && is-plain && (event.text == Key.Space || event.text == Key.Return) {
                 root.start();
                 return EventResult.accept;
             }
