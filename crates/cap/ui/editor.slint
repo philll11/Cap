@@ -809,8 +809,8 @@ export component EditorWindow inherits Window {
 
     question := Question {
         visible: root.asks-to-close;
-        title: "Keep your changes?";
-        text: "Your marks have not been copied or saved.";
+        title: "Keep this screenshot?";
+        text: "It has not been copied or saved.";
         choices: ["Copy and close", "Discard", "Cancel"];
         chosen(index) => {
             root.answered(index == 0 ? CloseAnswer.copy-and-close : index == 1 ? CloseAnswer.discard : CloseAnswer.cancel);

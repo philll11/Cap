@@ -24,7 +24,7 @@ use windows_canvas::is_device_lost;
 use crate::{
     KeyOwner, Tray, autostart,
     capture::{self, Frozen, Picture},
-    clipboard,
+    clipboard::{self, Failure},
     editor::{EditorWindow, Message},
     folders::{self, Folders},
     host::{Event, Host},
@@ -92,8 +92,8 @@ pub struct App {
     last_editor: Cell<u64>,
     /// The last editor that opened.
     last_opened: Cell<u64>,
-    /// What to tell in an editor that is about to open.
-    early: RefCell<Option<(u64, Message)>>,
+    /// How copying and saving went, for an editor that is about to open.
+    early: RefCell<Option<(u64, Outcome)>>,
     preferences: RefCell<Option<Rc<Preferences>>>,
     welcome: RefCell<Option<Rc<Welcome>>>,
     about: RefCell<Option<Rc<About>>>,
@@ -423,10 +423,9 @@ impl App {
         self.worker.run(move || {
             let Picture { image, scale, .. } = &*capture.picture;
             let png = png::encode(image, *scale);
-            let copied = after.copy.then(|| clipboard::copy(owner, image, &png, *scale).map_err(|e| e.to_string()));
+            let copied = after.copy.then(|| clipboard::copy(owner, &capture.picture, image, &png, *scale));
             let file = capture.file.clone();
-            let report =
-                move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }.message(), editor));
+            let report = move |saved| answer(move |app| app.report(capture, Outcome { copied, saved }, editor));
             match folder {
                 Some(folder) => {
                     files.run(move || report(Some(file.save_first(&folder, &png).map_err(|e| reason(&e)))));
@@ -437,29 +436,27 @@ impl App {
     }
 
     /// Tells how copying and saving a new capture went, in its editor if it has one.
-    fn report(self: &Rc<Self>, capture: Capture, message: Message, editor: Option<u64>) {
-        if message.is_error {
-            tracing::warn!("a new capture could not be copied or saved");
-        }
+    fn report(self: &Rc<Self>, capture: Capture, outcome: Outcome, editor: Option<u64>) {
+        let Message { text, is_error, .. } = outcome.message();
         if let Some(id) = editor {
             if let Some(editor) = self.editor(id) {
-                return editor.tell(message);
+                return editor.delivered(&outcome);
             }
             if id > self.last_opened.get() {
-                self.early.replace(Some((id, message)));
+                self.early.replace(Some((id, outcome)));
                 return;
             }
             // The editor has closed already, and then only an error still matters.
-            if !message.is_error {
+            if !is_error {
                 return;
             }
         }
-        let Message { text, is_error, .. } = message;
         let picture = (!is_error).then(|| self.draw(|r| thumbnail(r, &capture.picture.image)).ok()).flatten();
         self.free_memory_when_idle();
         let edit = move || {
             with(|app| {
-                app.open_editor(capture);
+                let id = app.open_editor(capture);
+                app.early.replace(Some((id, outcome)));
             });
         };
         self.notices.show(Notice {
@@ -640,8 +637,8 @@ impl App {
                 let others = app.editors.borrow().len();
                 match EditorWindow::open(id, capture, others) {
                     Ok(editor) => {
-                        if let Some((_, message)) = app.early.borrow_mut().take_if(|(early, _)| *early == id) {
-                            editor.tell(message);
+                        if let Some((_, outcome)) = app.early.borrow_mut().take_if(|(early, _)| *early == id) {
+                            editor.delivered(&outcome);
                         }
                         app.editors.borrow_mut().push(editor);
                     }
@@ -781,26 +778,39 @@ impl App {
     }
 }
 
-/// How copying and saving went. `None` means that the settings did not ask for it.
-struct Outcome {
-    copied: Option<std::result::Result<(), String>>,
-    saved: Option<std::result::Result<PathBuf, String>>,
+/// How copying and saving went. `None` means that nobody asked for it.
+pub struct Outcome {
+    pub copied: Option<std::result::Result<(), Failure>>,
+    /// The file, or what went wrong in words for the person.
+    pub saved: Option<std::result::Result<PathBuf, String>>,
 }
 
 impl Outcome {
+    /// Whether the picture is still only in this program.
+    pub fn went_nowhere(&self) -> bool {
+        !matches!(self.copied, Some(Ok(()))) && !matches!(self.saved, Some(Ok(_)))
+    }
+
     /// What to tell the person.
-    fn message(self) -> Message {
-        match (self.copied, self.saved) {
+    pub fn message(&self) -> Message {
+        match (&self.copied, &self.saved) {
             (Some(Err(_)), Some(Err(error))) => {
                 Message::error(format!("The screenshot could not be copied or saved. {error}"))
             }
-            (Some(Err(_)), _) => Message::error("Another app is using the clipboard, so nothing was copied."),
             (_, Some(Err(error))) => Message::error(format!("The screenshot could not be saved. {error}")),
             (copied, Some(Ok(path))) => {
-                let start = if copied.is_some() { "Copied, and saved" } else { "Saved" };
-                let text = format!("{start} to {}", folders::folder_name(&path));
-                Message { file: Some(path), ..Message::plain(text) }
+                let folder = folders::folder_name(path);
+                let message = match copied {
+                    None => Message::plain(format!("Saved to {folder}")),
+                    Some(Ok(())) => Message::plain(format!("Copied, and saved to {folder}")),
+                    Some(Err(_)) => Message::error(format!("Saved to {folder}, but not copied")),
+                };
+                Message { file: Some(path.clone()), ..message }
             }
+            (Some(Err(Failure::Busy)), None) => {
+                Message::error("Another app is using the clipboard, so nothing was copied.")
+            }
+            (Some(Err(Failure::Other)), None) => Message::error("The picture could not be copied."),
             (_, None) => Message::plain("Copied to the clipboard"),
         }
     }
@@ -845,4 +855,45 @@ fn leave_tray(action: Action, clicked: Instant) {
     capture::leave_taskbar();
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
     Timer::single_shot(pause, move || with(|app| app.capture(action)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(copied: Option<std::result::Result<(), Failure>>, saved: Option<bool>) -> Outcome {
+        let saved = saved.map(|fine| {
+            let file = PathBuf::from(r"C:\Pictures\Screenshots\a.png");
+            if fine { Ok(file) } else { Err("The disk is full.".to_owned()) }
+        });
+        Outcome { copied, saved }
+    }
+
+    #[test]
+    fn a_message_tells_what_worked_and_what_did_not() {
+        let tell = |copied, saved| {
+            let message = outcome(copied, saved).message();
+            (message.text, message.is_error, message.file.is_some())
+        };
+        let text = |text: &str, is_error, has_file| (text.to_owned(), is_error, has_file);
+        assert_eq!(tell(Some(Ok(())), None), text("Copied to the clipboard", false, false));
+        assert_eq!(tell(Some(Ok(())), Some(true)), text("Copied, and saved to Screenshots", false, true));
+        assert_eq!(tell(None, Some(true)), text("Saved to Screenshots", false, true));
+        for failure in [Failure::Busy, Failure::Other] {
+            assert_eq!(tell(Some(Err(failure)), Some(true)), text("Saved to Screenshots, but not copied", true, true));
+            let (message, ..) = tell(Some(Err(failure)), None);
+            assert_eq!(message.contains("Another app"), failure == Failure::Busy, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_lost_only_when_nothing_worked() {
+        let failed = || Some(Err(Failure::Busy));
+        for lost in [(failed(), None), (failed(), Some(false)), (None, Some(false))] {
+            assert!(outcome(lost.0, lost.1).went_nowhere(), "{lost:?}");
+        }
+        for kept in [(Some(Ok(())), None), (Some(Ok(())), Some(false)), (failed(), Some(true)), (None, Some(true))] {
+            assert!(!outcome(kept.0, kept.1).went_nowhere(), "{kept:?}");
+        }
+    }
 }

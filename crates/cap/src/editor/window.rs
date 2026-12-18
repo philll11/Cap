@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     CloseAnswer, EditorButton, EditorCursor, EditorWindow as Ui, PointerStep, Swatch,
-    app::{App, Capture, app, later},
+    app::{App, Capture, Outcome, app, later},
     clipboard, dialogs, folders, keys, png,
     render::MarkText,
     saving::{SavedFile, reason},
@@ -726,19 +726,13 @@ impl EditorWindow {
 
     fn copy(&self, then_close: bool) {
         let (Some(app), Some((image, scale))) = (app(), self.finished_image()) else { return };
-        let (job, owner) = (self.begin_job(), app.clipboard_owner());
+        let (job, owner, capture) = (self.begin_job(), app.clipboard_owner(), self.capture.picture.clone());
         if then_close {
             self.leave();
         }
         app.copy_in_background(
-            move || clipboard::copy(owner, &image, &png::encode(&image, scale), scale).map_err(|e| e.to_string()),
-            move |app, copied| {
-                if let Err(error) = &copied {
-                    tracing::warn!(%error, "cannot copy");
-                }
-                let copied = copied.map(|()| Message::plain("Copied to the clipboard"));
-                job.end(app, copied.map_err(|_| "Another app is using the clipboard. Try again.".to_owned()));
-            },
+            move || clipboard::copy(owner, &capture, &image, &png::encode(&image, scale), scale),
+            move |app, copied| job.end(app, &Outcome { copied: Some(copied), saved: None }),
         );
     }
 
@@ -764,14 +758,17 @@ impl EditorWindow {
         let (job, file) = (self.begin_job(), self.capture.file.clone());
         app.save_in_background(
             move || write(&file, &png::encode(&image, scale)).map_err(|e| reason(&e)),
-            move |app, written| {
-                let saved = written.map(|path| {
-                    let text = format!("Saved to {}", folders::folder_name(&path));
-                    Message { file: Some(path), ..Message::plain(text) }
-                });
-                job.end(app, saved.map_err(|error| format!("The screenshot could not be saved. {error}")));
-            },
+            move |app, saved| job.end(app, &Outcome { copied: None, saved: Some(saved) }),
         );
+    }
+
+    /// Tells how copying and saving the new capture went. That came before every job of this window.
+    pub fn delivered(&self, outcome: &Outcome) {
+        // A job that started in the meantime decides by itself whether the picture is safe.
+        if outcome.went_nowhere() && self.started_jobs.get() == 0 {
+            self.failed.set(Some(0));
+        }
+        self.tell(outcome.message());
     }
 
     /// Counts the marks as saved from now on. `failed_to` takes that back.
@@ -782,25 +779,24 @@ impl EditorWindow {
         Job { editor: self.id, number: self.started_jobs.get() }
     }
 
-    fn job_ended(&self, number: u32, result: Result<Message, String>) {
+    fn job_ended(&self, number: u32, outcome: &Outcome) {
         self.running_jobs.set(self.running_jobs.get() - 1);
-        match result {
-            Err(text) => self.failed_to(&text),
-            // Another one failed in the meantime, and its message matters more.
-            Ok(_) if self.failed.get().is_some_and(|last| number <= last) => {}
-            Ok(message) => {
-                self.failed.set(None);
-                self.tell(message);
-            }
+        let message = outcome.message();
+        if outcome.went_nowhere() {
+            self.failed_to(message);
+        } else if self.failed.get().is_none_or(|last| number > last) {
+            self.failed.set(None);
+            self.tell(message);
         }
+        // Otherwise another one failed in the meantime, and its message matters more.
         if self.is_leaving.get() && self.running_jobs.get() == 0 {
             self.close();
         }
     }
 
-    fn failed_to(&self, text: &str) {
+    fn failed_to(&self, message: Message) {
         self.failed.set(Some(self.started_jobs.get()));
-        self.tell(Message::error(text));
+        self.tell(message);
         if self.is_leaving.take() {
             let _ = self.ui.show();
             self.bring_to_front();
@@ -895,11 +891,11 @@ struct Job {
 }
 
 impl Job {
-    fn end(self, app: &App, result: Result<Message, String>) {
-        match (app.editor(self.editor), result) {
-            (Some(window), result) => window.job_ended(self.number, result),
-            (None, Err(text)) => app.complain(&text),
-            (None, Ok(_)) => {}
+    fn end(self, app: &App, outcome: &Outcome) {
+        match app.editor(self.editor) {
+            Some(window) => window.job_ended(self.number, outcome),
+            None if outcome.went_nowhere() => app.complain(&outcome.message().text),
+            None => {}
         }
     }
 }
