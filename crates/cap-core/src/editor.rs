@@ -196,9 +196,9 @@ impl Editor {
         self.history.can_redo() && self.draft.is_none() && !self.has_open_crop()
     }
 
-    /// Whether the image looks the same as when it was last copied or saved.
+    /// Whether the image looks the same as when it was last copied or saved. `finish` would apply an open crop frame.
     pub fn is_saved(&self) -> bool {
-        self.view().looks_like(&self.saved)
+        self.view().looks_like(&self.saved) && !self.has_open_crop()
     }
 
     pub fn mark_saved(&mut self) {

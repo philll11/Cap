@@ -697,6 +697,11 @@ fn an_image_that_looks_the_same_counts_as_saved() {
     assert!(e.is_saved(), "a number that was deleted again");
     e.set_tool(Tool::Crop, M, T0);
     drag(&mut e, (200.0, 200.0), (400.0, 400.0));
+    assert!(!e.is_saved(), "a crop frame");
+    e.escape(T0);
+    assert!(e.is_saved(), "a crop frame that was taken back");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (200.0, 200.0), (400.0, 400.0));
     e.apply_crop(M, T0);
     assert!(!e.is_saved(), "a crop");
     e.resize_to_width(50, T0);
