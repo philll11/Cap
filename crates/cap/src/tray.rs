@@ -1,10 +1,22 @@
 //! The icon next to the clock.
 
-use cap_core::action::Action;
+use cap_core::{action::Action, geometry::PxPoint};
 use slint::{PlatformError, SharedPixelBuffer};
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Threading::GetCurrentThreadId,
+        UI::{
+            HiDpi::GetSystemMetricsForDpi,
+            WindowsAndMessaging::{
+                FindWindowExW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SM_CXSMICON,
+            },
+        },
+    },
+    core::w,
+};
 
-use crate::{Tray, identity};
+use crate::{Tray, identity, windowing::WorkArea};
 
 const ICON: &str = include_str!("../assets/cap.svg");
 
@@ -26,6 +38,24 @@ pub fn update(tray: &Tray, keys: impl Fn(Action) -> Option<String>, has_trouble:
     }
 }
 
+/// Adds the icon if it is missing. A taskbar that is busy, as it can be at sign-in, does not take a new icon.
+///
+/// Slint adds the icon again when it hears that there is a new taskbar, and leaves one that is there in its place.
+pub fn add_if_missing() {
+    let mut window = None;
+    // SAFETY: the texts outlive the calls, and the message has no pointers.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, window, w!("SlintSystemTrayWindow"), None) {
+            if GetWindowThreadProcessId(next, None) == GetCurrentThreadId() {
+                let message = RegisterWindowMessageW(w!("TaskbarCreated"));
+                let _ = PostMessageW(Some(next), message, WPARAM(0), LPARAM(0));
+                return;
+            }
+            window = Some(next);
+        }
+    }
+}
+
 fn tooltip(keys: Option<String>, has_trouble: bool) -> String {
     let name = identity::NAME;
     match keys {
@@ -36,8 +66,10 @@ fn tooltip(keys: Option<String>, has_trouble: bool) -> String {
 }
 
 fn icon(warning: bool) -> Result<slint::Image, PlatformError> {
+    // The icons are on the taskbar of the main monitor, which has the origin in its corner.
+    let dpi = (WorkArea::at(PxPoint::new(0, 0)).scale * 96.0).round() as u32;
     // SAFETY: a plain query.
-    let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as usize;
+    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }.max(16) as usize;
     // Drawn at the size that Windows shows, because scaling a small icon blurs it.
     let svg = ICON.replacen("width=\"32\" height=\"32\"", &format!("width=\"{side}\" height=\"{side}\""), 1);
     let drawn = slint::Image::load_from_svg_data(svg.as_bytes())

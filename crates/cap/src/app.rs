@@ -45,6 +45,8 @@ use crate::{
 
 /// Another program can hold a shortcut for a moment while Windows starts.
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+/// When to look once more whether the taskbar has the icon. It can be busy for longer than it takes to sign in.
+const SLOW_TASKBAR: Duration = Duration::from_secs(60);
 /// How often to try a shortcut that another program holds. Windows does not tell when it becomes free.
 const NEXT_TRY: Duration = Duration::from_secs(5);
 /// The chosen row of the menu fades out, and must not be in the picture. Windows shows it for about a third of a
@@ -227,7 +229,9 @@ impl App {
         self.apply_shortcuts();
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.retry_shortcuts()));
+            Timer::single_shot(pause, tray::add_if_missing);
         }
+        Timer::single_shot(SLOW_TASKBAR, tray::add_if_missing);
         // The entry starts the copy without a folder of its own.
         if launch.data_dir.is_none() {
             autostart::repair(launch.is_by_hand());
@@ -359,10 +363,14 @@ impl App {
         match event {
             Event::Hotkey(id, at) => self.handle_hotkey(id, at),
             Event::Command(command) => later(move || with(|app| app.obey(command))),
+            // Windows also sends this when the scale of the main monitor changes, and then the icon has another size.
             Event::TaskbarCreated => self.check_shortcuts(),
             // Nobody can see what they choose on the lock screen.
             Event::Locked => overlay::cancel(),
-            Event::Unlocked => self.check_shortcuts(),
+            Event::Unlocked => {
+                self.check_shortcuts();
+                tray::add_if_missing();
+            }
             Event::SessionEnds => {
                 self.save_everything();
                 let _ = slint::quit_event_loop();
