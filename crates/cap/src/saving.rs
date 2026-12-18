@@ -67,7 +67,7 @@ fn create(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let complete = Complete::write(&folder.join(name), bytes)?;
     loop {
         let path = filename::free_path(folder, name, |p| p.exists());
-        // Another program can take the name after the check, and `name` would replace its file.
+        // Another program can take the name after the check, and renaming would replace its file.
         match File::create_new(&path).map(drop) {
             Ok(()) => {
                 return complete.name(&path).inspect_err(|_| _ = fs::remove_file(&path)).map(|()| path);
