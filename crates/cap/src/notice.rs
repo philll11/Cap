@@ -77,7 +77,6 @@ impl Notices {
         let area = corner((card.get_card_width(), card.get_card_height()));
         windowing::place(card.window(), &area);
         windowing::quietly(|| card.show())?;
-        windowing::style_card(card.window());
         self.open.replace(Some(card));
         Ok(())
     }

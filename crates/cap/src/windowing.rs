@@ -4,21 +4,19 @@ use std::{cell::Cell, mem::size_of};
 
 use slint::{
     LogicalSize, PhysicalPosition, Window,
-    winit_030::{WinitWindowAccessor, winit::platform::windows::WindowAttributesExtWindows},
+    winit_030::{
+        WinitWindowAccessor,
+        winit::platform::windows::{CornerPreference, WindowAttributesExtWindows},
+    },
 };
 use windows::{
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::{HWND, POINT, RECT},
-        Graphics::{
-            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
-            Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
-        },
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::{
-                SW_RESTORE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
-            },
+            WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow},
         },
     },
 };
@@ -39,12 +37,21 @@ pub fn start() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
-            if QUIET.get() { attributes.with_active(false).with_skip_taskbar(true) } else { attributes }
+            if !QUIET.get() {
+                return attributes;
+            }
+            attributes
+                .with_active(false)
+                .with_skip_taskbar(true)
+                .with_corner_preference(CornerPreference::Round)
+                .with_content_protected(true)
         })
         .select()
 }
 
-/// Creates a component whose window appears without taking the focus.
+/// Creates a component whose window appears without taking the focus, has round corners and stays out of screenshots.
+///
+/// Slint creates the window itself a moment later, so `handle` finds nothing yet.
 pub fn quietly<T>(create: impl FnOnce() -> T) -> T {
     QUIET.set(true);
     let made = create();
@@ -73,18 +80,6 @@ pub fn bring_to_front(window: &Window) {
     if let Some(handle) = handle(window) {
         // SAFETY: as above.
         let _ = unsafe { SetForegroundWindow(handle) };
-    }
-}
-
-/// Rounds the corners of a window without a frame, and keeps it out of screenshots.
-pub fn style_card(window: &Window) {
-    let Some(handle) = handle(window) else { return };
-    // SAFETY: the value has the size that the attribute expects. Windows 10 ignores it.
-    unsafe {
-        let round = DWMWCP_ROUND;
-        let size = size_of_val(&round) as u32;
-        let _ = DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size);
-        let _ = SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE);
     }
 }
 
