@@ -23,7 +23,7 @@ use slint::{
     language::PointerEventButton,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::event::{ElementState, KeyEvent, WindowEvent},
+        winit::event::{ElementState, KeyEvent, TouchPhase, WindowEvent},
     },
 };
 
@@ -194,7 +194,7 @@ impl EditorWindow {
         on!(on_choose_screen_size, |w| w.resize_to_screen_size());
         on!(on_pressed, |w, button| w.button(button));
         on!(on_pointer, |w, step, button, finger, x, y, shift| {
-            if w.fingers.borrow_mut().are_several(step, finger) {
+            if w.fingers.borrow_mut().are_several(finger) {
                 w.ignore_touch();
             } else {
                 w.pointer(step, button, x, y, shift);
@@ -222,6 +222,10 @@ impl EditorWindow {
         let me = self.me.clone();
         self.ui.window().on_winit_window_event(move |_, event| match (me.upgrade(), event) {
             (Some(window), WindowEvent::KeyboardInput { event, is_synthetic: false, .. }) => window.key(event),
+            (Some(window), WindowEvent::Touch(touch)) => {
+                window.fingers.borrow_mut().touched(touch.phase);
+                EventResult::Propagate
+            }
             (Some(window), WindowEvent::Focused(false)) => {
                 window.space_is_down.set(false);
                 window.let_go();
@@ -414,6 +418,7 @@ impl EditorWindow {
 
     /// The first finger turned out to belong to a gesture with more fingers, such as a pinch.
     fn ignore_touch(&self) {
+        self.hovering.set(None);
         self.panning.set(None);
         self.editor.borrow_mut().abandon_gesture();
         self.refresh();
@@ -959,24 +964,31 @@ impl Job {
 
 /// Tells a touch with one finger, which works like a mouse, from one with more.
 ///
-/// Slint reports a second finger as a release by that finger. When one of them leaves, it presses again with the
-/// finger that stays. In between, the pointer can leave the canvas, which therefore says nothing about the touch.
+/// Slint turns the second finger into a release, and the last one into another press. Either can go to another part of
+/// the window than the canvas, so the fingers are counted where they arrive.
 #[derive(Debug, Default)]
 struct Fingers {
-    /// The finger of the last press. A mouse has the number 0.
-    pressed: i32,
+    down: u32,
+    /// Whether another finger joined the first one. It stays until the next touch, or until the mouse takes over.
     several: bool,
 }
 
 impl Fingers {
-    /// Takes in an event, and returns whether it belongs to a touch with several fingers.
-    fn are_several(&mut self, step: PointerStep, finger: i32) -> bool {
-        match step {
-            PointerStep::Down => self.pressed = finger,
-            PointerStep::Up if finger != self.pressed => self.several = true,
-            PointerStep::Up => return std::mem::take(&mut self.several),
-            PointerStep::Move | PointerStep::Cancel => {}
+    /// Takes in what a finger does, before Slint turns it into events of the pointer.
+    fn touched(&mut self, phase: TouchPhase) {
+        match phase {
+            TouchPhase::Started => {
+                self.down += 1;
+                self.several = self.down > 1;
+            }
+            TouchPhase::Moved => {}
+            TouchPhase::Ended | TouchPhase::Cancelled => self.down = self.down.saturating_sub(1),
         }
+    }
+
+    /// Whether an event of the pointer belongs to a touch with several fingers. The mouse has the number 0.
+    fn are_several(&mut self, finger: i32) -> bool {
+        self.several &= finger != 0 || self.down > 0;
         self.several
     }
 }
@@ -989,7 +1001,7 @@ fn zoom_steps(turned: f32, dy: f32) -> (i32, f32) {
     ((turned / NOTCH) as i32, turned % NOTCH)
 }
 
-/// Which commands keep working while a text or a field has the keyboard. `selects` tells whether some of it is selected.
+/// Which commands keep working while a text or a field has the keyboard. `selects` is true while some of it is selected.
 fn works_while_typing(action: Action, shortcut: Shortcut, selects: bool) -> bool {
     let is_command = matches!(
         action,
@@ -1053,25 +1065,40 @@ mod tests {
         Shortcut::ctrl(key as u16)
     }
 
-    /// What the editor gets to see of the events that Slint makes from a touch.
-    fn left_over(events: &[(PointerStep, i32)]) -> Vec<(PointerStep, i32)> {
-        let mut fingers = Fingers::default();
-        events.iter().copied().filter(|(step, finger)| !fingers.are_several(*step, *finger)).collect()
-    }
-
     #[test]
     fn a_touch_with_several_fingers_does_not_draw() {
-        use PointerStep::{Down, Move, Up};
-        let one = [(Down, 1), (Move, 1), (Up, 1)];
-        assert_eq!(left_over(&one), one);
-        let mouse = [(Down, 0), (Up, 0), (Move, 0)];
-        assert_eq!(left_over(&mouse), mouse);
-        // The second finger lands, the first one leaves, and the second one leaves later.
-        let pinch = [(Down, 1), (Up, 2), (Move, 2), (Down, 2), (Move, 2), (Up, 2)];
-        assert_eq!(left_over(&[&pinch[..], &one].concat()), [&pinch[..1], &one].concat());
-        // Between the two pinches, one finger stays on the screen.
-        let twice = [(Down, 1), (Up, 2), (Down, 1), (Up, 2), (Down, 1), (Up, 1)];
-        assert_eq!(left_over(&[&twice[..], &one].concat()), [&twice[..1], &one].concat());
+        use TouchPhase::{Ended, Started};
+        // What a finger does, the fingers of the events that the canvas gets for it, and whether these may draw.
+        let steps: [(TouchPhase, &[i32], bool); 18] = [
+            (Started, &[1], true),
+            (Ended, &[1, 1], true),
+            // A second finger is released. The one that stays presses again, also between two pinches.
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Ended, &[2], false),
+            (Started, &[1, 1], false),
+            (Ended, &[2], false),
+            (Ended, &[2, 2], false),
+            (Started, &[1], true),
+            (Ended, &[1, 1], true),
+            // The second finger is on the toolbar, which gets the events that follow.
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Ended, &[], true),
+            (Ended, &[], true),
+            (Started, &[1], true),
+            (Started, &[2, 2], false),
+            (Ended, &[], true),
+            // The mouse works again without another touch.
+            (Ended, &[0, 0], true),
+        ];
+        let mut fingers = Fingers::default();
+        for (step, (phase, events, draws)) in steps.into_iter().enumerate() {
+            fingers.touched(phase);
+            for finger in events {
+                assert_eq!(!fingers.are_several(*finger), draws, "step {step}");
+            }
+        }
     }
 
     #[test]
