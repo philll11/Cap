@@ -55,7 +55,8 @@ component SwatchButton {
     callback clicked();
 
     width: 28px;
-    height: 28px;
+    min-height: 28px;
+    preferred-height: 28px;
     accessible-role: AccessibleRole.button;
     accessible-label: root.swatch.name;
     accessible-checkable: true;
@@ -64,34 +65,37 @@ component SwatchButton {
         root.clicked();
     }
 
-    if root.active: Rectangle {
-        width: 28px;
-        height: 28px;
-        border-radius: 14px;
-        border-width: 2px;
-        border-color: Palette.accent-background;
-    }
-
+    // Stays round and in the middle of a row that is taller.
     Rectangle {
-        width: area.has-hover && !root.active ? 24px : 20px;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: root.swatch.fill;
-        border-width: 1px;
-        border-color: Look.ring;
-    }
+        height: 28px;
 
-    area := TouchArea {
-        clicked => {
-            root.clicked();
+        if root.active: Rectangle {
+            border-radius: 14px;
+            border-width: 2px;
+            border-color: Palette.accent-background;
         }
 
-        Tooltip {
-            text: @markdown("\{root.swatch.name}");
+        Rectangle {
+            width: area.has-hover && !root.active ? 24px : 20px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.swatch.fill;
+            border-width: 1px;
+            border-color: Look.ring;
         }
-    }
 
-    if root.shows-focus: FocusRing { }
+        area := TouchArea {
+            clicked => {
+                root.clicked();
+            }
+
+            Tooltip {
+                text: @markdown("\{root.swatch.name}");
+            }
+        }
+
+        if root.shows-focus: FocusRing { }
+    }
 }
 
 component SizeButton {

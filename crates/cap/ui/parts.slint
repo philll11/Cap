@@ -55,9 +55,9 @@ export component IconButton {
     callback clicked();
 
     width: root.side;
-    height: root.side;
+    min-height: root.side;
+    preferred-height: root.side;
     horizontal-stretch: 0;
-    vertical-stretch: 0;
 
     accessible-role: AccessibleRole.button;
     accessible-label: root.keys == "" ? root.name : root.name + ", " + root.keys;
@@ -70,47 +70,52 @@ export component IconButton {
         }
     }
 
+    // Stays square and in the middle of a row that is taller.
     Rectangle {
-        border-radius: 6px;
-        background: area.pressed ? Look.pressed : area.has-hover && root.enabled ? Look.hover : root.active ? Look.selected : transparent;
-    }
+        height: root.side;
 
-    if root.active: ChosenBar {
-        y: parent.height - self.height - 1px;
-    }
-
-    Image {
-        width: root.icon-side;
-        height: root.icon-side;
-        source: root.icon;
-        colorize: !root.enabled ? Look.secondary.with-alpha(0.45) : root.active ? Palette.accent-background : Palette.foreground;
-    }
-
-    area := TouchArea {
-        enabled: root.enabled;
-        clicked => {
-            root.clicked();
+        Rectangle {
+            border-radius: 6px;
+            background: area.pressed ? Look.pressed : area.has-hover && root.enabled ? Look.hover : root.active ? Look.selected : transparent;
         }
 
-        Tooltip {
-            text: root.keys == "" ? @markdown("\{root.name}") : @markdown("\{root.name} (\{root.keys})");
+        if root.active: ChosenBar {
+            y: parent.height - self.height - 1px;
         }
-    }
 
-    scope := FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: root.tab-stop;
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if event.text == Key.Space || event.text == Key.Return {
+        Image {
+            width: root.icon-side;
+            height: root.icon-side;
+            source: root.icon;
+            colorize: !root.enabled ? Look.secondary.with-alpha(0.45) : root.active ? Palette.accent-background : Palette.foreground;
+        }
+
+        area := TouchArea {
+            enabled: root.enabled;
+            clicked => {
                 root.clicked();
-                return EventResult.accept;
             }
-            return EventResult.reject;
-        }
-    }
 
-    if root.shows-focus: FocusRing { }
+            Tooltip {
+                text: root.keys == "" ? @markdown("\{root.name}") : @markdown("\{root.name} (\{root.keys})");
+            }
+        }
+
+        scope := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: root.tab-stop;
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if event.text == Key.Space || event.text == Key.Return {
+                    root.clicked();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+        }
+
+        if root.shows-focus: FocusRing { }
+    }
 }
 
 // A flat button with a word, for the bottom bar.
