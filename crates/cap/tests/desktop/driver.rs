@@ -44,8 +44,8 @@ use windows::{
                 MOUSEINPUT, MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
-                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowExW,
-                FindWindowW, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
+                GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
                 WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SETTEXT,
@@ -230,16 +230,22 @@ impl Found {
 
     /// Where the control with this name is on the screen.
     pub fn control(&self, name: &str) -> Option<RECT> {
-        // SAFETY: COM is started on this thread, and every object is used on it.
-        unsafe {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
-            let window = automation.ElementFromHandle(self.handle).ok()?;
-            let all = window.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
-            let parts = (0..all.Length().ok()?).filter_map(|index| all.GetElement(index).ok());
-            let named = |part: &IUIAutomationElement| part.CurrentName().is_ok_and(|found| found == *name);
-            parts.into_iter().find(named)?.CurrentBoundingRectangle().ok()
-        }
+        // SAFETY: `controls` starts COM on this thread.
+        let named = |part: &IUIAutomationElement| unsafe { part.CurrentName() }.is_ok_and(|found| found == *name);
+        // SAFETY: as above.
+        unsafe { controls(self.handle)?.into_iter().find(named)?.CurrentBoundingRectangle().ok() }
+    }
+}
+
+/// Everything in a window that a screen reader knows about.
+fn controls(window: HWND) -> Option<Vec<IUIAutomationElement>> {
+    // SAFETY: COM is started on this thread, and every object is used on it.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
+        let window = automation.ElementFromHandle(window).ok()?;
+        let all = window.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
+        Some((0..all.Length().ok()?).filter_map(|index| all.GetElement(index).ok()).collect())
     }
 }
 
@@ -265,12 +271,11 @@ pub fn focus(window: &Found) {
 pub fn wait_for_keys(name: &str) {
     until(&format!("the keyboard is in {name}"), || {
         // SAFETY: as in `control`.
-        let focused = unsafe {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("start UI Automation");
-            automation.GetFocusedElement().and_then(|part| part.CurrentName()).ok()?
-        };
-        (focused == *name).then_some(())
+        unsafe {
+            let has_keys = |part: &IUIAutomationElement| part.CurrentHasKeyboardFocus().is_ok_and(BOOL::as_bool);
+            let focused = controls(GetForegroundWindow())?.into_iter().find(has_keys)?;
+            focused.CurrentName().is_ok_and(|found| found == *name).then_some(())
+        }
     });
 }
 
@@ -281,7 +286,8 @@ fn to_screen(window: HWND, (x, y): Point) -> Point {
     (point.x, point.y)
 }
 
-fn visible_windows(process: u32) -> Vec<Found> {
+/// The windows of a process, also the hidden ones.
+fn windows_of(process: u32) -> Vec<Found> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
         // SAFETY: `list` is the vector below, which outlives the enumeration.
         unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
@@ -299,11 +305,9 @@ fn visible_windows(process: u32) -> Vec<Found> {
         .into_iter()
         .filter(|window| {
             let mut owner = 0;
-            // SAFETY: plain queries. They fail for a window that was closed in the meantime.
-            unsafe {
-                GetWindowThreadProcessId(*window, Some(&mut owner));
-                owner == process && IsWindowVisible(*window).as_bool()
-            }
+            // SAFETY: a plain query. It fails for a window that was closed in the meantime.
+            unsafe { GetWindowThreadProcessId(*window, Some(&mut owner)) };
+            owner == process
         })
         .map(|handle| Found {
             handle,
@@ -378,8 +382,12 @@ impl Cap {
         self.process.try_wait().expect("ask for the process").is_none()
     }
 
+    /// The windows that a person can see.
     pub fn windows(&self) -> Vec<Found> {
-        visible_windows(self.process.id())
+        let mut windows = windows_of(self.process.id());
+        // SAFETY: a plain query.
+        windows.retain(|window| unsafe { IsWindowVisible(window.handle) }.as_bool());
+        windows
     }
 
     pub fn find(&self, title: &str) -> Option<Found> {
@@ -419,17 +427,9 @@ impl Cap {
 
     /// Asks every window of the program to close, also the hidden ones.
     pub fn close_all_windows(&self) {
-        let mut window = None;
-        // SAFETY: plain calls. A window that closes in between only ends the search.
-        unsafe {
-            while let Ok(next) = FindWindowExW(None, window, None, None) {
-                let mut owner = 0;
-                GetWindowThreadProcessId(next, Some(&mut owner));
-                if owner == self.process.id() {
-                    let _ = PostMessageW(Some(next), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-                window = Some(next);
-            }
+        for window in windows_of(self.process.id()) {
+            // SAFETY: a plain message.
+            let _ = unsafe { PostMessageW(Some(window.handle), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
 
@@ -463,19 +463,7 @@ impl Cap {
 
     /// Whether the program has made its icon next to the clock.
     pub fn has_icon(&self) -> bool {
-        let mut last = None;
-        loop {
-            let mut owner = 0;
-            // SAFETY: plain queries, and `owner` outlives the call.
-            unsafe {
-                let Ok(next) = FindWindowExW(None, last, w!("SlintSystemTrayWindow"), None) else { return false };
-                GetWindowThreadProcessId(next, Some(&mut owner));
-                last = Some(next);
-            }
-            if owner == self.process.id() {
-                return true;
-            }
-        }
+        windows_of(self.process.id()).iter().any(|window| window.class == "SlintSystemTrayWindow")
     }
 
     pub fn is_frozen(&self) -> bool {
