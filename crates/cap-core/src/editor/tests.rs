@@ -925,3 +925,34 @@ fn copies_stay_on_the_image() {
     e.duplicate(M, T0);
     assert_eq!(numbers(&e), [(1000.0, 1), (988.0, 2)], "the copy does not hide the original");
 }
+
+#[test]
+fn the_first_crop_frame_can_start_close_to_the_edge() {
+    for unit in [0.5, 1.0, 2.5] {
+        for (from, to, kept) in [
+            ((9.0, 9.0), (300.0, 200.0), PxRect::new(9, 9, 300, 200)),
+            ((200.0, 8.0), (300.0, 200.0), PxRect::new(200, 8, 300, 200)),
+            ((992.0, 791.0), (500.0, 400.0), PxRect::new(500, 400, 992, 791)),
+        ] {
+            let mut e = editor(Tool::Crop);
+            assert_eq!(e.cursor(at(from.0, from.1, unit), M), Cursor::Cross);
+            e.pressed(at(from.0, from.1, unit), M, T0);
+            e.released(at(to.0, to.1, unit), M, T0);
+            assert_eq!(e.crop_frame(), Some(kept), "unit {unit}");
+        }
+    }
+}
+
+#[test]
+fn the_edges_of_the_image_and_of_a_crop_frame_can_be_dragged() {
+    for start in [(0.5, 300.0), (-8.0, 300.0)] {
+        let mut e = editor(Tool::Crop);
+        assert_eq!(e.cursor(pointer(start.0, start.1), M), Cursor::Resize(Edge { x: -1, y: 0 }));
+        drag(&mut e, start, (start.0 + 100.0, 300.0));
+        assert_eq!(e.crop_frame(), Some(PxRect::new(100, 0, 1000, 800)));
+        // With a frame, its edges are easier to take hold of.
+        assert_eq!(e.cursor(pointer(108.0, 300.0), M), Cursor::Resize(Edge { x: -1, y: 0 }));
+        drag(&mut e, (108.0, 300.0), (208.0, 300.0));
+        assert_eq!(e.crop_frame(), Some(PxRect::new(200, 0, 1000, 800)));
+    }
+}

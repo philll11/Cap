@@ -21,6 +21,8 @@ const GRAB_DISTANCE: f32 = 4.0;
 const HANDLE_DISTANCE: f32 = 10.0;
 /// Just the painted handle, so that a drawing tool can start the next mark close to the last one.
 const HANDLE_DISTANCE_WHILE_DRAWING: f32 = 6.0;
+/// The part of the image along its edge where a press does not start a crop frame, but takes hold of the edge.
+const BORDER: f32 = 3.0;
 
 /// Digits typed within this time of each other form one number.
 const TYPING_PAUSE: Duration = Duration::from_millis(1200);
@@ -735,7 +737,16 @@ impl Editor {
     }
 
     fn press_crop(&mut self, pointer: Pointer) {
+        let part = self.crop_part(pointer);
+        self.gesture = Gesture::Crop { start: pointer.at, before: self.crop_frame, part };
+    }
+
+    /// What a press takes hold of while cropping.
+    fn crop_part(&self, pointer: Pointer) -> CropPart {
         let frame = Rect::from(self.crop_frame);
+        if !self.has_open_crop() && frame.inflate(-BORDER * pointer.unit).contains(pointer.at) {
+            return CropPart::New;
+        }
         let reach = HANDLE_DISTANCE * pointer.unit;
         let corner = Edge::ALL
             .into_iter()
@@ -743,12 +754,11 @@ impl Editor {
             .filter(|(_, distance)| *distance <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(e, _)| e);
-        let part = match corner.or_else(|| side_at(&frame, pointer.at, reach)) {
+        match corner.or_else(|| side_at(&frame, pointer.at, reach)) {
             Some(edge) => CropPart::Edge(edge),
             None if frame.contains(pointer.at) && self.has_open_crop() => CropPart::Inside,
             None => CropPart::New,
-        };
-        self.gesture = Gesture::Crop { start: pointer.at, before: self.crop_frame, part };
+        }
     }
 
     pub fn apply_crop(&mut self, measure: &dyn TextMeasure, now: Duration) {
@@ -899,11 +909,10 @@ impl Editor {
         match self.tool {
             Tool::Resize => return Cursor::Default,
             Tool::Crop => {
-                let frame = Rect::from(self.crop_frame);
-                return match side_at(&frame, pointer.at, HANDLE_DISTANCE * pointer.unit) {
-                    Some(edge) => Cursor::Resize(edge),
-                    None if frame.contains(pointer.at) && self.has_open_crop() => Cursor::Move,
-                    None => Cursor::Cross,
+                return match self.crop_part(pointer) {
+                    CropPart::Edge(edge) => Cursor::Resize(edge),
+                    CropPart::Inside => Cursor::Move,
+                    CropPart::New => Cursor::Cross,
                 };
             }
             _ => {}
