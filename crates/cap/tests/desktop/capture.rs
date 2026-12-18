@@ -111,6 +111,22 @@ fn a_window_that_comes_to_the_front_keeps_the_keyboard() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn the_editor_of_the_capture_before_leaves_the_screen_frozen() {
+    let _turn = desktop();
+    let _board = Board::open();
+    let cap = Cap::start("next", "");
+    press(&[CTRL, F20]);
+    press(&[F20]);
+    until("the editor opens on the frozen screen", || (cap.is_frozen() && !cap.editors().is_empty()).then_some(()));
+    sleep(Duration::from_secs(1));
+    assert!(cap.is_frozen(), "the editor ended the capture");
+    press(&[ESC]);
+    until("the screen is free again", || (!cap.is_frozen()).then_some(()));
+    cap.editor();
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn the_keyboard_goes_back_after_a_capture_without_an_editor() {
     let _turn = desktop();
     // Windows itself would give the keyboard to the window on top.
