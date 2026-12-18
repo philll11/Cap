@@ -27,13 +27,22 @@ pub fn set(on: bool) -> Result<()> {
     CURRENT_USER.create(RUN)?.set_string(RUN_VALUE, command(&program))
 }
 
-/// Corrects the entry after the program was moved.
-pub fn repair() {
+/// Corrects the entry after the program was moved. The copy that the person opens takes the entry over from another
+/// one, such as the version before it in another folder.
+pub fn repair(is_by_hand: bool) {
     let Ok(entry) = CURRENT_USER.open(RUN).and_then(|key| key.get_string(RUN_VALUE)) else { return };
-    let is_gone = program_in(&entry).is_some_and(|program| !program.exists());
-    if is_gone && let Ok(program) = std::env::current_exe() {
+    let Ok(program) = std::env::current_exe() else { return };
+    // A build from the source must not take the place of the installed program.
+    let takes_over = is_by_hand && !cfg!(debug_assertions);
+    if leads_astray(&entry, &program, takes_over) {
         let _ = CURRENT_USER.create(RUN).and_then(|key| key.set_string(RUN_VALUE, command(&program)));
     }
+}
+
+fn leads_astray(entry: &str, program: &Path, takes_over: bool) -> bool {
+    program_in(entry).is_some_and(|started| {
+        !started.exists() || (takes_over && !started.as_os_str().eq_ignore_ascii_case(program.as_os_str()))
+    })
 }
 
 fn remove(path: &str) -> Result<()> {
@@ -63,6 +72,18 @@ mod tests {
         let program = Path::new(r"C:\Program Files\Cap Screenshot\cap-snip.exe");
         assert_eq!(program_in(&command(program)).as_deref(), Some(program));
         assert_eq!(program_in("cap-snip.exe"), None);
+    }
+
+    #[test]
+    fn an_entry_follows_the_copy_that_the_person_opens() {
+        let here = std::env::current_exe().unwrap();
+        let other = here.parent().unwrap();
+        let same = PathBuf::from(here.to_string_lossy().to_uppercase());
+        assert!(leads_astray(&command(other), &here, true));
+        assert!(!leads_astray(&command(other), &here, false));
+        assert!(!leads_astray(&command(&same), &here, true));
+        assert!(leads_astray(&command(&here.with_extension("gone")), &here, false));
+        assert!(!leads_astray("something else", &here, true));
     }
 
     #[test]

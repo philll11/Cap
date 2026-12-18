@@ -228,7 +228,10 @@ impl App {
         for pause in RETRIES {
             Timer::single_shot(pause, || with(|app| app.retry_shortcuts()));
         }
-        autostart::repair();
+        // The entry starts the copy without a folder of its own.
+        if launch.data_dir.is_none() {
+            autostart::repair(launch.is_by_hand());
+        }
         match launch.command {
             Some(command) => later(move || with(|app| app.obey(command))),
             None if launch.autostart => {
