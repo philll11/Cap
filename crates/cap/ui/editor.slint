@@ -33,6 +33,7 @@ export enum EditorButton {
     fit,
     apply-crop,
     leave-tool,
+    delete,
     show-file,
 }
 
@@ -157,6 +158,7 @@ export component EditorWindow inherits Window {
     in property <string> redo-keys;
     in property <string> save-keys;
     in property <string> copy-keys;
+    in property <string> delete-keys;
 
     // Options of the tool or of the selected mark
     in property <[Swatch]> swatches;
@@ -172,6 +174,7 @@ export component EditorWindow inherits Window {
     in property <string> output-width;
     in property <string> output-height;
     in property <bool> has-screen-size;
+    in property <bool> can-delete;
     in property <string> hint;
 
     // Canvas
@@ -605,6 +608,19 @@ export component EditorWindow inherits Window {
                     clicked => {
                         root.pressed(EditorButton.leave-tool);
                     }
+                }
+            }
+
+            if root.can-delete && root.has-color: VerticalDivider { }
+
+            if root.can-delete: IconButton {
+                side: 28px;
+                icon-side: 16px;
+                icon: @image-url("icons/delete.svg");
+                name: "Delete mark";
+                keys: root.delete-keys;
+                clicked => {
+                    root.pressed(EditorButton.delete);
                 }
             }
 

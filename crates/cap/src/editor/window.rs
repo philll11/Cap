@@ -167,6 +167,7 @@ impl EditorWindow {
         self.ui.set_redo_keys(label(Action::Redo).into());
         self.ui.set_save_keys(label(Action::Save).into());
         self.ui.set_copy_keys(label(Action::CopyAndClose).into());
+        self.ui.set_delete_keys(label(Action::Delete).into());
     }
 
     fn connect(&self) {
@@ -333,13 +334,15 @@ impl EditorWindow {
         ui.set_output_width(width.to_string().into());
         ui.set_output_height(height.to_string().into());
         ui.set_has_screen_size(editor.width_on_screen().is_some());
+        let selected = editor.describe_selection();
+        ui.set_can_delete(selected.is_some() && editor.typing().is_none());
         ui.set_hint(hint(editor).into());
 
         let (width, height) = editor.crop_frame().map_or((width, height), |f| (f.width() as u32, f.height() as u32));
         ui.set_image_size(format!("{width} × {height}").into());
         ui.set_canvas_description(format!("Screenshot, {width} by {height} pixels").into());
         ui.set_zoom(format!("{}%", (view.zoom() * 100.0).round()).into());
-        ui.set_announcement(editor.describe_selection().unwrap_or_default().as_ref().into());
+        ui.set_announcement(selected.unwrap_or_default().as_ref().into());
     }
 
     /// Colours and sizes carry over to the next screenshot, from the window where they were chosen last.
@@ -608,6 +611,7 @@ impl EditorWindow {
             EditorButton::Fit => self.act(Action::ZoomFit),
             EditorButton::ApplyCrop => self.change(|e, now| e.apply_crop(&MarkText, now)),
             EditorButton::LeaveTool => self.escape(),
+            EditorButton::Delete => self.act(Action::Delete),
             EditorButton::ShowFile => {
                 let shown = self.saved_to.borrow().as_deref().map(folders::reveal);
                 if matches!(shown, Some(Err(_))) {
