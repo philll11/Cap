@@ -98,8 +98,10 @@ pub fn paint(
         }
         let middle = Rect::around(to.center(), pixel, pixel);
         let (line, edge) = (s.create_solid_brush(color(LINE))?, s.create_solid_brush(LINE_EDGE)?);
-        s.draw_rect(&canvas_rect(&middle.inflate(scale)), &edge, scale * 3.0);
-        s.draw_rect(&canvas_rect(&middle.inflate(scale)), &line, scale);
+        // Lies on whole pixels, just outside the one in the middle.
+        let around_middle = canvas_rect(&middle.inflate(1.5 * scale));
+        s.draw_rect(&around_middle, &edge, scale * 3.0);
+        s.draw_rect(&around_middle, &line, scale);
         s.draw_rect(&canvas_rect(&to.inflate(scale)), &edge, scale * 4.0);
         s.draw_rect(&canvas_rect(&to.inflate(scale)), &line, scale * 2.0);
     }
@@ -179,6 +181,10 @@ mod tests {
                 let expected = if monitor.contains(shown) { color(shown) } else { [0, 0, 0, 255] };
                 assert_eq!(drawn.as_chunks::<4>().0[at], expected, "{shown:?} around {pointer:?}");
             }
+            // An edge of one pixel lies between the line and the cell in the middle.
+            let (x, y) = (area.left + MAGNIFIED / 2 * cell - 2, area.top + area.height() / 2);
+            let at = ((y - monitor.top) * monitor.width() + x - monitor.left) as usize;
+            assert_eq!(drawn.as_chunks::<4>().0[at], [LINE.2, LINE.1, LINE.0, 255], "around {pointer:?}");
         }
     }
 

@@ -95,7 +95,12 @@ component SwatchButton {
             }
         }
 
-        if root.shows-focus: FocusRing { }
+        if root.shows-focus: FocusRing {
+            x: -2px;
+            y: -2px;
+            width: parent.width + 4px;
+            height: parent.height + 4px;
+        }
     }
 }
 
@@ -118,10 +123,10 @@ component SizeButton {
 
     Rectangle {
         border-radius: 5px;
-        background: area.has-hover && !root.active ? Look.hover : root.active ? Look.selected : transparent;
+        background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : root.active ? Look.selected : transparent;
     }
 
-    if root.active: ChosenBar {
+    if root.active && !root.shows-focus: ChosenBar {
         y: parent.height - self.height;
     }
 
@@ -603,27 +608,33 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.is-cropping: HorizontalLayout {
-                spacing: 8px;
+            if root.is-cropping: Rectangle {
+                width: crop-row.preferred-width;
 
-                Text {
-                    text: "Drag over the part you want to keep";
-                    vertical-alignment: TextVerticalAlignment.center;
-                    color: Look.secondary;
-                }
+                crop-row := HorizontalLayout {
+                    // The buttons are taller than the rest of the strip, and stay in the middle of it.
+                    height: self.preferred-height;
+                    spacing: 8px;
 
-                Button {
-                    text: "Apply";
-                    primary: true;
-                    clicked => {
-                        root.pressed(EditorButton.apply-crop);
+                    Text {
+                        text: "Drag over the part you want to keep";
+                        vertical-alignment: TextVerticalAlignment.center;
+                        color: Look.secondary;
                     }
-                }
 
-                Button {
-                    text: "Cancel";
-                    clicked => {
-                        root.pressed(EditorButton.leave-tool);
+                    Button {
+                        text: "Apply";
+                        primary: true;
+                        clicked => {
+                            root.pressed(EditorButton.apply-crop);
+                        }
+                    }
+
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.pressed(EditorButton.leave-tool);
+                        }
                     }
                 }
             }
@@ -782,13 +793,27 @@ export component EditorWindow inherits Window {
                 width: 12px;
             }
 
-            Text {
+            message-text := Text {
                 text: root.message;
                 vertical-alignment: TextVerticalAlignment.center;
                 horizontal-stretch: root.message-has-file ? 0 : 1;
                 overflow: TextOverflow.elide;
                 color: root.message-is-error ? Look.error : Palette.foreground;
                 accessible-live-region: polite;
+
+                // The end of a long message has to be readable somewhere.
+                if message-text.width < message-text.preferred-width: Tooltip {
+                    VerticalLayout {
+                        padding: 8px;
+
+                        Text {
+                            width: min(message-text.preferred-width, root.width / 2);
+                            text: root.message;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                }
             }
 
             if root.message != "" && root.message-has-file: TextButton {
@@ -840,7 +865,7 @@ export component EditorWindow inherits Window {
             TextButton {
                 text: "Fit";
                 name: "Fit to window";
-                tip: "Show the whole image";
+                tip: "Show the whole screenshot";
                 clicked => {
                     root.pressed(EditorButton.fit);
                 }

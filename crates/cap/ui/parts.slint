@@ -34,7 +34,8 @@ export component VerticalDivider inherits Rectangle {
     horizontal-stretch: 0;
 
     Rectangle {
-        width: 1px;
+        // Whole pixels, or some of the lines would be thicker than others at a scale such as 150%.
+        width: round(1px / 1phx) * 1phx;
         height: 24px;
         background: Look.divider;
     }
@@ -81,7 +82,8 @@ export component IconButton {
             background: area.pressed ? Look.pressed : area.has-hover && root.enabled ? Look.hover : root.active ? Look.selected : transparent;
         }
 
-        if root.active: ChosenBar {
+        // The line that shows the keyboard takes its place.
+        if root.active && !root.shows-focus: ChosenBar {
             y: parent.height - self.height - 1px;
         }
 
@@ -175,6 +177,83 @@ export component TextButton {
     }
 
     if scope.has-focus: FocusRing { }
+}
+
+// A check box. The one of Slint draws the line that shows the keyboard over the box and the text.
+export component CheckBox {
+    in property <string> text;
+    in-out property <bool> checked;
+    callback toggled();
+
+    forward-focus: scope;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggle();
+    }
+
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+
+    content := HorizontalLayout {
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: LayoutAlignment.center;
+
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 2px;
+                border-width: root.checked ? 0px : 1px;
+                border-color: Look.ring;
+                background: root.checked ? Palette.accent-background.with-alpha(area.pressed ? 0.8 : area.has-hover ? 0.9 : 1) : area.pressed ? Look.pressed : area.has-hover ? Look.hover : transparent;
+
+                if root.checked: Path {
+                    viewbox-width: 18;
+                    viewbox-height: 18;
+                    commands: "M 4.5 9.5 L 7.5 12.5 L 13.5 6";
+                    stroke: Palette.accent-foreground;
+                    stroke-width: 1.25px;
+                }
+            }
+        }
+
+        Text {
+            text: root.text;
+            horizontal-stretch: 1;
+            vertical-alignment: TextVerticalAlignment.center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+
+    area := TouchArea {
+        clicked => {
+            root.toggle();
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.toggle();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    if scope.has-focus: FocusRing {
+        x: -6px;
+        y: -5px;
+        width: content.preferred-width + 12px;
+        height: parent.height + 10px;
+    }
 }
 
 // A field for a whole number. It reports every change, and Enter and Esc leave it.
@@ -287,7 +366,7 @@ export component TabBar {
         }
 
         HorizontalLayout {
-            padding-left: 8px;
+            padding-left: 6px;
             alignment: LayoutAlignment.start;
 
             for title[index] in root.titles: Rectangle {
@@ -308,7 +387,7 @@ export component TabBar {
                     width: parent.width - 4px;
                     height: parent.height - 8px;
                     border-radius: 5px;
-                    background: area.has-hover ? Look.hover : transparent;
+                    background: area.pressed ? Look.pressed : area.has-hover ? Look.hover : transparent;
 
                     if scope.has-focus && root.current == index: FocusRing { }
                 }

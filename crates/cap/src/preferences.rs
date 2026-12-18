@@ -434,10 +434,10 @@ pub fn explain(trouble: Trouble, shortcut: &Shortcut) -> String {
 fn heading(action: Action) -> (&'static str, &'static str) {
     match action {
         Action::Capture => {
-            ("Capture", "Work in every app. Print Screen can fail while an administrator window is in front.")
+            ("Capture", "These work in every app. Print Screen can fail while an administrator window is in front.")
         }
-        Action::Tool(Tool::Select) => ("Tools", "Work in the editor."),
-        Action::CopyAndClose => ("Editor", "Work in the editor."),
+        Action::Tool(Tool::Select) => ("Tools", "These work in the editor."),
+        Action::CopyAndClose => ("Editor", "These work in the editor."),
         _ => ("", ""),
     }
 }
