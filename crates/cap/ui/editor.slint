@@ -608,27 +608,33 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if root.is-cropping: HorizontalLayout {
-                spacing: 8px;
+            if root.is-cropping: Rectangle {
+                width: crop-row.preferred-width;
 
-                Text {
-                    text: "Drag over the part you want to keep";
-                    vertical-alignment: TextVerticalAlignment.center;
-                    color: Look.secondary;
-                }
+                crop-row := HorizontalLayout {
+                    // The buttons are taller than the rest of the strip, and stay in the middle of it.
+                    height: self.preferred-height;
+                    spacing: 8px;
 
-                Button {
-                    text: "Apply";
-                    primary: true;
-                    clicked => {
-                        root.pressed(EditorButton.apply-crop);
+                    Text {
+                        text: "Drag over the part you want to keep";
+                        vertical-alignment: TextVerticalAlignment.center;
+                        color: Look.secondary;
                     }
-                }
 
-                Button {
-                    text: "Cancel";
-                    clicked => {
-                        root.pressed(EditorButton.leave-tool);
+                    Button {
+                        text: "Apply";
+                        primary: true;
+                        clicked => {
+                            root.pressed(EditorButton.apply-crop);
+                        }
+                    }
+
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.pressed(EditorButton.leave-tool);
+                        }
                     }
                 }
             }
