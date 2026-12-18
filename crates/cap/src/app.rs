@@ -45,6 +45,8 @@ use crate::{
 
 /// Another program can hold a shortcut for a moment while Windows starts.
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+/// How often to try a shortcut that another program holds. Windows does not tell when it becomes free.
+const NEXT_TRY: Duration = Duration::from_secs(5);
 /// The chosen row of the menu fades out, and must not be in the picture. Windows shows it for about a third of a
 /// second after the click.
 const TRAY_FADE: Duration = Duration::from_millis(500);
@@ -104,6 +106,8 @@ pub struct App {
     /// Quit was chosen, and goes on as soon as the last editor has closed.
     is_quitting: Cell<bool>,
     idle: Timer,
+    /// Runs as long as a shortcut does not work.
+    retry: Timer,
 }
 
 thread_local!(static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) });
@@ -206,6 +210,7 @@ impl App {
             key_test: Cell::new(None),
             is_quitting: Cell::new(false),
             idle: Timer::default(),
+            retry: Timer::default(),
         };
         if let Some(text) = problem {
             app.notices.show(Notice { text, is_error: true, ..Notice::default() });
@@ -279,11 +284,17 @@ impl App {
         self.show_shortcuts();
     }
 
-    /// Shows in the tray and in the open windows which shortcuts work.
+    /// Shows in the tray and in the open windows which shortcuts work, and keeps trying the others.
     fn show_shortcuts(&self) {
         let has_trouble = self.hotkeys.borrow().has_trouble();
         tray::update(&self.tray, |action| self.working_keys(action), has_trouble);
         self.refresh_windows();
+        if has_trouble {
+            self.retry.start(TimerMode::Repeated, NEXT_TRY, || with(|app| app.retry_shortcuts()));
+            wake();
+        } else {
+            self.retry.stop();
+        }
     }
 
     /// Lets the person press any keys in Preferences, until `stop_recording`.
@@ -315,11 +326,18 @@ impl App {
     }
 
     /// Another program may have let go of a shortcut.
-    pub fn retry_shortcuts(&self) {
-        let has_trouble = self.hotkeys.borrow().has_trouble();
-        if has_trouble {
-            self.apply_shortcuts();
+    fn retry_shortcuts(&self) {
+        let shortcuts = self.settings.borrow().shortcuts.clone();
+        let is_better = self.hotkeys.borrow_mut().retry(&shortcuts);
+        if is_better {
+            self.show_shortcuts();
         }
+    }
+
+    /// Looks again which shortcuts work, after something outside the program may have changed that.
+    pub fn check_shortcuts(&self) {
+        self.retry_shortcuts();
+        self.show_shortcuts();
     }
 
     // Events
@@ -328,10 +346,10 @@ impl App {
         match event {
             Event::Hotkey(id, at) => self.handle_hotkey(id, at),
             Event::Command(command) => later(move || with(|app| app.obey(command))),
-            Event::TaskbarCreated => self.retry_shortcuts(),
+            Event::TaskbarCreated => self.check_shortcuts(),
             // Nobody can see what they choose on the lock screen.
             Event::Locked => overlay::cancel(),
-            Event::Unlocked => self.retry_shortcuts(),
+            Event::Unlocked => self.check_shortcuts(),
             Event::SessionEnds => {
                 self.finish_work(Some(LAST_SAVES));
                 let _ = slint::quit_event_loop();

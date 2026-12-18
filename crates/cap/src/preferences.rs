@@ -186,8 +186,8 @@ impl Preferences {
                 }
             }
             WindowEvent::Focused(true) => {
-                // The person may have closed the program that had the shortcut.
-                app.retry_shortcuts();
+                // The person may have closed the program that had the shortcut, or changed the setting of Windows.
+                app.check_shortcuts();
                 self.refresh();
             }
             WindowEvent::Focused(false) => {

@@ -43,8 +43,8 @@ impl Welcome {
         });
         ui.window().on_winit_window_event(|_, event| {
             if let (WindowEvent::Focused(true), Some(app)) = (event, app()) {
-                // The person may have closed the program that had the shortcut.
-                app.retry_shortcuts();
+                // The person may have closed the program that had the shortcut, or changed the setting of Windows.
+                app.check_shortcuts();
             }
             EventResult::Propagate
         });
