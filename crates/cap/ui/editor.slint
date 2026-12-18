@@ -721,6 +721,7 @@ export component EditorWindow inherits Window {
 
             if root.message != "" && root.message-has-file: TextButton {
                 text: "Show in folder";
+                color: Palette.accent-background;
                 tip: "Open the folder with this screenshot";
                 clicked => {
                     root.pressed(EditorButton.show-file);

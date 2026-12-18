@@ -115,6 +115,7 @@ export component TextButton {
     in property <string> text;
     in property <string> name: root.text;
     in property <string> tip;
+    in property <color> color: Palette.foreground;
     callback clicked();
 
     height: 28px;
@@ -136,6 +137,7 @@ export component TextButton {
 
         Text {
             text: root.text;
+            color: root.color;
             horizontal-alignment: TextHorizontalAlignment.center;
             vertical-alignment: TextVerticalAlignment.center;
         }

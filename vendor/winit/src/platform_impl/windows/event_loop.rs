@@ -998,6 +998,26 @@ fn normalize_pointer_pressure(pressure: u32) -> Option<Force> {
     }
 }
 
+/// Reports where a button was pressed or released.
+///
+/// Windows leaves out `WM_MOUSEMOVE` when a button message follows the movement quickly, so the last
+/// reported position can be out of date. See `vendor/README.md`.
+fn update_cursor_position(window: HWND, lparam: LPARAM, userdata: &WindowData) {
+    use crate::event::WindowEvent::CursorMoved;
+
+    let x = super::get_x_lparam(lparam as u32) as i32;
+    let y = super::get_y_lparam(lparam as u32) as i32;
+    let position = PhysicalPosition::new(x as f64, y as f64);
+
+    let last_position = userdata.window_state_lock().mouse.last_position.replace(position);
+    if last_position != Some(position) {
+        userdata.send_event(Event::WindowEvent {
+            window_id: RootWindowId(WindowId(window)),
+            event: CursorMoved { device_id: DEVICE_ID, position },
+        });
+    }
+}
+
 /// Emit a `ModifiersChanged` event whenever modifiers have changed.
 /// Returns the current modifier state
 fn update_modifiers(window: HWND, userdata: &WindowData) {
@@ -1786,6 +1806,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1802,6 +1823,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1818,6 +1840,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1834,6 +1857,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1850,6 +1874,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1866,6 +1891,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1883,6 +1909,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1908,6 +1935,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_cursor_position(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
