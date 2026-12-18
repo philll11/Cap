@@ -35,6 +35,8 @@ export component Question inherits Rectangle {
         height: content.preferred-height;
         focus-on-click: false;
         focus-on-tab-navigation: false;
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: root.title + " " + root.text;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.chosen(root.choices.length - 1);

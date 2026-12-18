@@ -44,6 +44,8 @@ export component VerticalDivider inherits Rectangle {
 export component IconButton {
     in property <image> icon;
     in property <string> name;
+    // For screen readers, when the name alone does not tell what the button is for.
+    in property <string> spoken-name: root.name;
     in property <string> keys;
     in property <bool> active;
     in property <bool> enabled: true;
@@ -60,7 +62,7 @@ export component IconButton {
     horizontal-stretch: 0;
 
     accessible-role: AccessibleRole.button;
-    accessible-label: root.keys == "" ? root.name : root.name + ", " + root.keys;
+    accessible-label: root.keys == "" ? root.spoken-name : root.spoken-name + ", " + root.keys;
     accessible-enabled: root.enabled;
     accessible-checkable: !root.tab-stop;
     accessible-checked: root.active;
@@ -259,6 +261,7 @@ export component TabBar {
     height: 19px + 1.5rem;
     vertical-stretch: 0;
     accessible-role: AccessibleRole.tab-list;
+    accessible-delegate-focus: root.current;
 
     scope := FocusScope {
         focus-on-click: false;
