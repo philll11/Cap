@@ -1,15 +1,19 @@
-import { Button, CheckBox, Palette } from "std-widgets.slint";
+import { Button, CheckBox, Palette, ScrollView } from "std-widgets.slint";
 import { Look } from "parts.slint";
 import { KeyOwner, KeyOwnerCard } from "key-owner.slint";
 
 // Shown once, when the program runs for the first time.
 export component WelcomeWindow inherits Window {
     in property <length> text-size: 14px;
+    // The room on the screen.
+    in property <length> most-width;
+    in property <length> most-height;
     // For example "Print Screen". Empty when the capture shortcut does not work.
     in property <string> keys;
     in property <string> problem;
     in property <KeyOwner> key-owner;
     callback done(starts-at-sign-in: bool);
+    callback dismissed();
     callback take-key();
     callback open-preferences();
 
@@ -17,93 +21,113 @@ export component WelcomeWindow inherits Window {
     icon: @image-url("../assets/cap.svg");
     default-font-size: root.text-size;
     background: Palette.background;
-    width: 60px + 30rem;
-    height: content.preferred-height;
+    width: min(60px + 30rem, root.most-width);
+    height: min(content.preferred-height, root.most-height);
 
-    content := VerticalLayout {
-        padding: 28px;
-        spacing: 14px;
+    forward-focus: scope;
 
-        HorizontalLayout {
-            spacing: 16px;
-
-            VerticalLayout {
-                alignment: LayoutAlignment.start;
-
-                Image {
-                    width: 40px;
-                    height: 40px;
-                    source: @image-url("../assets/cap.svg");
-                }
+    scope := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Return && !event.repeat {
+                root.done(start.checked);
+                return EventResult.accept;
             }
-
-            VerticalLayout {
-                spacing: 6px;
-                horizontal-stretch: 1;
-
-                Text {
-                    text: root.keys != "" ? "Press " + root.keys + " to capture" : "Click the Cap icon next to the clock to capture";
-                    font-size: 1.4rem;
-                    font-weight: 600;
-                    wrap: TextWrap.word-wrap;
-                }
-
-                Text {
-                    text: root.keys != "" ? "Drag an area, click a window, or press " + root.keys + " again for the full screen." : "Then drag an area or click a window.";
-                    wrap: TextWrap.word-wrap;
-                }
+            if event.text == Key.Escape {
+                root.dismissed();
+                return EventResult.accept;
             }
+            return EventResult.reject;
         }
 
-        if root.key-owner != KeyOwner.cap: KeyOwnerCard {
-            state: root.key-owner;
-            keys: "Print Screen";
-            take => {
-                root.take-key();
-            }
-        }
-
-        if root.problem != "": Rectangle {
-            border-radius: 6px;
-            background: Look.caution;
-            border-width: 1px;
-            border-color: Look.divider;
-
-            VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
-
-                Text {
-                    text: root.problem;
-                    wrap: TextWrap.word-wrap;
-                }
+        ScrollView {
+            content := VerticalLayout {
+                width: root.width;
+                padding: 28px;
+                spacing: 14px;
 
                 HorizontalLayout {
-                    alignment: LayoutAlignment.start;
+                    spacing: 16px;
 
-                    Button {
-                        text: "Choose another shortcut";
-                        clicked => {
-                            root.open-preferences();
+                    VerticalLayout {
+                        alignment: LayoutAlignment.start;
+
+                        Image {
+                            width: 40px;
+                            height: 40px;
+                            source: @image-url("../assets/cap.svg");
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: root.keys != "" ? "Press " + root.keys + " to capture" : "Click the Cap icon next to the clock to capture";
+                            font-size: 1.4rem;
+                            font-weight: 600;
+                            wrap: TextWrap.word-wrap;
+                        }
+
+                        Text {
+                            text: root.keys != "" ? "Drag an area, click a window, or press " + root.keys + " again for the full screen." : "The icon may be behind the arrow next to the clock. Then drag an area or click a window.";
+                            wrap: TextWrap.word-wrap;
                         }
                     }
                 }
-            }
-        }
 
-        start := CheckBox {
-            text: "Start when I sign in to Windows";
-            checked: true;
-        }
+                if root.key-owner != KeyOwner.cap: KeyOwnerCard {
+                    state: root.key-owner;
+                    keys: "Print Screen";
+                    take => {
+                        root.take-key();
+                    }
+                }
 
-        HorizontalLayout {
-            alignment: LayoutAlignment.end;
+                if root.problem != "": Rectangle {
+                    border-radius: 6px;
+                    background: Look.caution;
+                    border-width: 1px;
+                    border-color: Look.divider;
 
-            Button {
-                text: "Got it";
-                primary: true;
-                clicked => {
-                    root.done(start.checked);
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.problem;
+                            wrap: TextWrap.word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: LayoutAlignment.start;
+
+                            Button {
+                                text: "Choose another shortcut";
+                                clicked => {
+                                    root.open-preferences();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                start := CheckBox {
+                    text: "Start when I sign in to Windows";
+                    checked: true;
+                }
+
+                HorizontalLayout {
+                    alignment: LayoutAlignment.end;
+
+                    Button {
+                        text: "Got it";
+                        primary: true;
+                        clicked => {
+                            root.done(start.checked);
+                        }
+                    }
                 }
             }
         }

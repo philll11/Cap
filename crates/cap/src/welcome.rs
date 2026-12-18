@@ -26,6 +26,9 @@ impl Welcome {
     pub fn open() -> Result<Rc<Self>, PlatformError> {
         let ui = WelcomeWindow::new()?;
         ui.set_text_size(windowing::text_size());
+        let (width, height) = windowing::fitting((f32::MAX, f32::MAX));
+        ui.set_most_width(width);
+        ui.set_most_height(height);
         ui.on_done(|starts_at_sign_in| {
             let Some(app) = app() else { return };
             if let Err(error) = autostart::set(starts_at_sign_in) {
@@ -34,6 +37,7 @@ impl Welcome {
             app.change_settings(|s| s.welcomed = true);
             app.forget_welcome();
         });
+        ui.on_dismissed(|| app().into_iter().for_each(|app| app.forget_welcome()));
         ui.on_take_key(|| app().into_iter().for_each(|app| app.take_print_screen()));
         ui.on_open_preferences(|| app().into_iter().for_each(|app| app.open_preferences(Tab::Shortcuts)));
         ui.window().on_close_requested(|| {
