@@ -15,8 +15,9 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, ClientToScreen, DIB_RGB_COLORS, EndPaint, PAINTSTRUCT,
-            SetDIBitsToDevice,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CDS_FULLSCREEN, CDS_TYPE, ChangeDisplaySettingsW,
+            ClientToScreen, DEVMODEW, DIB_RGB_COLORS, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT, DM_PELSWIDTH, EndPaint,
+            PAINTSTRUCT, SetDIBitsToDevice,
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -37,15 +38,16 @@ use windows::{
                 UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
-                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClassNameW,
-                GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW, GetWindowThreadProcessId,
-                HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-                SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_PAINT,
-                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
+                GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
+                GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
+                PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
+                WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+                WS_VISIBLE,
             },
         },
     },
-    core::{BOOL, w},
+    core::{BOOL, HSTRING, w},
 };
 
 pub const ENTER: u16 = 0x0D;
@@ -199,6 +201,12 @@ impl Found {
     }
 }
 
+/// Clicks on the title bar, which brings the window to the front.
+pub fn click_title(window: &Found) {
+    let (x, _) = window.middle();
+    click((x, to_screen(window.handle, (0, -12)).1));
+}
+
 fn to_screen(window: HWND, (x, y): Point) -> Point {
     let mut point = POINT { x, y };
     // SAFETY: `point` outlives the call.
@@ -312,6 +320,25 @@ impl Cap {
         self.window("Screenshot")
     }
 
+    pub fn editors(&self) -> Vec<Found> {
+        self.windows().into_iter().filter(|window| window.title.contains("Screenshot")).collect()
+    }
+
+    /// Starts `--quit`, which waits while the program asks about marks.
+    pub fn ask_to_quit(&self) -> Asking {
+        Asking(Self::command(&self.folder).arg("--quit").spawn().expect("start the program again"))
+    }
+
+    /// Asks what Windows asks before it shuts down.
+    pub fn lets_the_session_end(&self) -> bool {
+        let name = HSTRING::from(cap::instance::name(Some(&self.folder)));
+        // SAFETY: the text outlives the calls, and the message has no pointers.
+        unsafe {
+            let window = FindWindowW(&name, None).expect("find the program");
+            SendMessageW(window, WM_QUERYENDSESSION, None, None).0 != 0
+        }
+    }
+
     pub fn is_frozen(&self) -> bool {
         self.windows().iter().any(|window| window.class == "CapScreenshot.Overlay")
     }
@@ -341,6 +368,16 @@ impl Cap {
                 handles,
             }
         }
+    }
+}
+
+/// A second start of the program that waits for an answer.
+pub struct Asking(Child);
+
+impl Asking {
+    /// Returns whether the program went along.
+    pub fn wait(mut self) -> bool {
+        self.0.wait().expect("wait for the answer").success()
     }
 }
 
@@ -386,19 +423,24 @@ impl Board {
         let thread = thread::spawn(move || run_board(&tell));
         let window = HWND(told.recv().expect("the window opens") as *mut _);
         let board = Self { window, thread: Some(thread) };
-        let found = Found { handle: window, title: String::new(), class: String::new() };
+        board.focus();
+        board
+    }
+
+    /// Brings the window to the front and gives it the keyboard.
+    pub fn focus(&self) {
+        let found = Found { handle: self.window, title: String::new(), class: String::new() };
         until("the test window gets the keyboard", || {
             // SAFETY: plain calls. Being on top for a moment puts the window in front of the others.
             unsafe {
                 for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
-                    let _ = SetWindowPos(window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    let _ = SetWindowPos(self.window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 }
             }
-            click(board.at(Self::WIDTH / 2, -12));
+            click_title(&found);
             sleep(Duration::from_millis(100));
             found.has_focus().then_some(())
         });
-        board
     }
 
     /// A pixel of the pattern as a place on the screen.
@@ -498,6 +540,32 @@ unsafe extern "system" fn board_procedure(window: HWND, message: u32, wparam: WP
             }
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
+    }
+}
+
+/// Another resolution of the main screen, until it is dropped.
+pub struct OtherScreenSize;
+
+impl OtherScreenSize {
+    pub fn set(width: u32, height: u32) -> Self {
+        let mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+            dmPelsWidth: width,
+            dmPelsHeight: height,
+            ..Default::default()
+        };
+        // SAFETY: `mode` outlives the call.
+        let changed = unsafe { ChangeDisplaySettingsW(Some(&mode), CDS_FULLSCREEN) };
+        assert_eq!(changed, DISP_CHANGE_SUCCESSFUL, "Windows has no such resolution");
+        Self
+    }
+}
+
+impl Drop for OtherScreenSize {
+    fn drop(&mut self) {
+        // SAFETY: without a mode, Windows goes back to the one in its settings.
+        unsafe { ChangeDisplaySettingsW(None, CDS_TYPE::default()) };
     }
 }
 
