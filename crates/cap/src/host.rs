@@ -37,12 +37,9 @@ pub enum Event {
     TaskbarCreated,
     Locked,
     Unlocked,
-    /// The person signs out, or an installer replaces the program. Windows can stop the program as soon as this
-    /// event is handled.
-    SessionEnds,
-    /// Another program, such as taskkill, closes the hidden windows of this one. Without them it cannot go on, or ask
-    /// anything.
-    Closed,
+    /// The person signs out, an installer replaces the program, or another program such as taskkill closes it. There
+    /// is no time to ask anything: Windows can stop the program as soon as this event is handled.
+    MustStop,
 }
 
 /// Numbers that Windows gives to the two messages that have no fixed number.
@@ -156,7 +153,7 @@ unsafe extern "system" fn guard(
     _: usize,
 ) -> LRESULT {
     if let (WM_CLOSE, Some(handler)) = (message, HANDLER.get()) {
-        handler(Event::Closed);
+        handler(Event::MustStop);
         return LRESULT(0);
     }
     // SAFETY: the arguments are passed on unchanged.
@@ -182,8 +179,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             WTS_SESSION_UNLOCK => Some(Event::Unlocked),
             _ => None,
         },
-        WM_ENDSESSION => Some(Event::SessionEnds),
-        WM_CLOSE => Some(Event::Closed),
+        WM_ENDSESSION | WM_CLOSE => Some(Event::MustStop),
         m if m == messages.command && m != 0 => Command::from_number(wparam.0).map(Event::Command),
         m if m == messages.taskbar_created && m != 0 => Some(Event::TaskbarCreated),
         _ => None,

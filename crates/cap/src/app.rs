@@ -376,13 +376,9 @@ impl App {
                 self.check_shortcuts();
                 tray::add_if_missing();
             }
-            Event::SessionEnds => {
+            Event::MustStop => {
                 self.save_everything();
                 let _ = slint::quit_event_loop();
-            }
-            Event::Closed => {
-                self.save_everything();
-                std::process::exit(0);
             }
         }
     }
