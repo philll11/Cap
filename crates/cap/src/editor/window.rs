@@ -77,6 +77,8 @@ pub struct EditorWindow {
     caret: Cell<Caret>,
     blink: Timer,
     started: Instant,
+    /// Where the pointer is over the canvas, in logical pixels.
+    hovering: Cell<Option<(f32, f32)>>,
     /// Where the pointer was when it last moved the image, while it does.
     panning: Cell<Option<Point>>,
     space_is_down: Cell<bool>,
@@ -118,6 +120,7 @@ impl EditorWindow {
             caret: Cell::default(),
             blink: Timer::default(),
             started: Instant::now(),
+            hovering: Cell::new(None),
             panning: Cell::new(None),
             space_is_down: Cell::new(false),
             fingers: RefCell::default(),
@@ -278,11 +281,12 @@ impl EditorWindow {
     /// Paints the canvas and fills in the controls.
     fn refresh(&self) {
         let Some(app) = app() else { return };
+        let mut view = self.view.get();
+        view.set_area(self.editor.borrow().view().crop);
+        self.view.set(view);
+        self.follow_pointer();
         let editor = self.editor.borrow();
         let doc = editor.view();
-        let mut view = self.view.get();
-        view.set_area(doc.crop);
-        self.view.set(view);
         let extras = Extras::of(&editor, self.caret.get(), self.ui.get_is_dark());
         if let Err(error) = app.draw(|r| self.canvas.borrow_mut().paint(r, doc, &view, extras.clone())) {
             tracing::error!(%error, "cannot paint the canvas");
@@ -356,6 +360,7 @@ impl EditorWindow {
     }
 
     fn pointer(&self, step: PointerStep, button: PointerEventButton, x: f32, y: f32, shift: bool) {
+        self.hovering.set(Some((x, y)));
         let pointer = self.pointer_at(x, y, shift);
         let at = self.at(x, y);
         let now = self.now();
@@ -374,9 +379,7 @@ impl EditorWindow {
                     self.pan(at.x - from.x, at.y - from.y);
                     self.panning.set(Some(at));
                 } else {
-                    let mut editor = self.editor.borrow_mut();
-                    editor.hovered(Some(pointer));
-                    editor.moved(pointer, &MarkText);
+                    self.editor.borrow_mut().moved(pointer, &MarkText);
                 }
             }
             PointerStep::Cancel => self.let_go(),
@@ -386,7 +389,6 @@ impl EditorWindow {
                 }
             }
         }
-        self.show_cursor(pointer);
         self.refresh();
         self.follow_typing();
         // A press on the canvas takes the keyboard, also one that only moves the image.
@@ -409,7 +411,7 @@ impl EditorWindow {
     }
 
     fn pointer_left(&self) {
-        self.editor.borrow_mut().hovered(None);
+        self.hovering.set(None);
         self.refresh();
     }
 
@@ -418,6 +420,15 @@ impl EditorWindow {
         self.editor.borrow_mut().double_clicked(pointer, &MarkText);
         self.refresh();
         self.follow_typing();
+    }
+
+    /// Tells the editor what is under the pointer. The image can move or change under a pointer that stands still.
+    fn follow_pointer(&self) {
+        let pointer = self.hovering.get().map(|(x, y)| self.pointer_at(x, y, false));
+        self.editor.borrow_mut().hovered(pointer);
+        if let Some(pointer) = pointer {
+            self.show_cursor(pointer);
+        }
     }
 
     fn show_cursor(&self, pointer: Pointer) {
@@ -453,9 +464,7 @@ impl EditorWindow {
             let (dx, dy) = if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
             self.pan(dx * scale, dy * scale);
         }
-        // The image moved under a pointer that stood still.
-        let pointer = self.pointer_at(x, y, false);
-        self.editor.borrow_mut().hovered(Some(pointer));
+        self.hovering.set(Some((x, y)));
         self.refresh();
     }
 
@@ -479,7 +488,7 @@ impl EditorWindow {
         let Some(shortcut) = keys::pressed(event) else { return EventResult::Propagate };
         if !is_down {
             if shortcut.key == vk::SPACE && self.space_is_down.take() {
-                self.ui.set_cursor(EditorCursor::Default);
+                self.follow_pointer();
                 return EventResult::PreventDefault;
             }
             return EventResult::Propagate;
@@ -500,7 +509,7 @@ impl EditorWindow {
         let is_typing = is_typing_text || self.ui.get_field_has_keys();
         if !is_typing && shortcut == Shortcut::plain(vk::SPACE) && self.ui.get_canvas_has_keys() {
             self.space_is_down.set(true);
-            self.ui.set_cursor(EditorCursor::Grab);
+            self.follow_pointer();
             return EventResult::PreventDefault;
         }
         let action = app().and_then(|app| app.settings().shortcuts.editor_action(shortcut));
