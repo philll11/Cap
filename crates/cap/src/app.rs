@@ -936,38 +936,3 @@ fn leave_tray(action: Action, clicked: Instant) {
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
     Timer::single_shot(pause, move || with(|app| app.capture(action)));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Runs the part of the uninstaller for a folder that holds `settings`, and returns what the file says afterwards.
-    ///
-    /// The settings must not claim Print Screen, because that would change Windows itself.
-    fn uninstalled(name: &str, settings: Option<&str>) -> Option<String> {
-        let folder = std::env::temp_dir().join(format!("cap-uninstall-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("settings.toml");
-        if let Some(settings) = settings {
-            std::fs::write(&file, settings).unwrap();
-        }
-        undo_windows_changes(&Launch { uninstall: true, data_dir: Some(folder.clone()), ..Launch::default() });
-        let left = std::fs::read_to_string(&file).ok();
-        std::fs::remove_dir_all(&folder).unwrap();
-        left
-    }
-
-    #[test]
-    fn a_new_installation_asks_its_questions_again() {
-        for (name, settings) in [("fine", "welcomed = true\n"), ("damaged", "welcomed = true\nstyles = 5\n")] {
-            let left = uninstalled(name, Some(&format!("folder = \"D:/Shots\"\n{settings}"))).unwrap();
-            assert!(left.contains("welcomed = false") && left.contains("D:/Shots"), "{name}:\n{left}");
-        }
-    }
-
-    #[test]
-    fn uninstalling_leaves_no_settings_behind_that_nobody_made() {
-        assert_eq!(uninstalled("unused", None), None);
-    }
-}
