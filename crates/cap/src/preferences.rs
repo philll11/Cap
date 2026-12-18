@@ -125,6 +125,7 @@ impl Preferences {
             });
         });
         on!(on_choose_folder, |window, app| {
+            window.general_error(false, "");
             dialogs::choose_folder(windowing::handle(window.ui.window()), app.screenshots_folder(), |app, folder| {
                 if let Some(folder) = folder {
                     app.change_settings(|s| s.folder = Some(folder));
@@ -132,7 +133,10 @@ impl Preferences {
                 }
             });
         });
-        on!(on_reset_folder, |_window, app| app.change_settings(|s| s.folder = None));
+        on!(on_reset_folder, |window, app| {
+            window.general_error(false, "");
+            app.change_settings(|s| s.folder = None);
+        });
         on!(on_open_folder, |window, app| {
             let folder = app.screenshots_folder();
             let failed = std::fs::create_dir_all(&folder).is_err() || folders::open(&folder).is_err();
@@ -286,6 +290,7 @@ impl Preferences {
 
     fn stop_recording(&self, app: &App) {
         if self.recording.take().is_some() {
+            self.note.replace(None);
             self.silence.stop();
             app.stop_recording();
         }
@@ -305,13 +310,9 @@ impl Preferences {
         self.silence.stop();
         let is_plain = shortcut == Shortcut::plain(shortcut.key);
         match shortcut.key {
-            vk::ESCAPE if is_plain => {
-                self.note.replace(None);
-                self.stop_recording(app);
-            }
+            vk::ESCAPE if is_plain => self.stop_recording(app),
             // Leaves the field, so that the keyboard never gets stuck in it.
             vk::TAB if !shortcut.ctrl && !shortcut.alt => {
-                self.note.replace(None);
                 self.stop_recording(app);
                 return EventResult::Propagate;
             }
