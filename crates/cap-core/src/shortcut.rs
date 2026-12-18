@@ -262,6 +262,8 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
         vk::ESCAPE => ctrl || alt,
         vk::F4 => alt && !ctrl,
         vk::DELETE => ctrl && alt,
+        // Turns the contrast theme on and off.
+        vk::PRINT_SCREEN => alt && shift && !ctrl,
         _ => false,
     };
     if reserved || is_modifier(key) {
@@ -383,6 +385,7 @@ mod tests {
             "Alt+F4",
             "Ctrl+Alt+Delete",
             "Ctrl+ScrollLock",
+            "Alt+Shift+PrintScreen",
         ] {
             assert!(matches!(global(refused), Verdict::Refuse(_)), "{refused}");
         }
