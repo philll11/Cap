@@ -521,7 +521,8 @@ impl Editor {
             Gesture::Move { id, start, moved } => {
                 *moved |= start.distance(at) >= CLICK_DISTANCE * unit;
                 if *moved {
-                    self.draft = Some(self.with_moved(*id, at.x - start.x, at.y - start.y));
+                    // The place where the mark is held stays on the image, so that nothing gets lost outside it.
+                    self.draft = Some(self.with_moved(*id, inside.x - start.x, inside.y - start.y));
                 }
             }
             Gesture::Reshape { id, handle, start } => {
@@ -833,18 +834,21 @@ impl Editor {
         self.selection = None;
     }
 
-    pub fn duplicate(&mut self, now: Duration) {
+    pub fn duplicate(&mut self, measure: &dyn TextMeasure, now: Duration) {
         let Some(id) = self.selection.filter(|_| self.draft.is_none()) else { return };
         let mut doc = self.document().clone();
-        let shift = 12.0 * doc.scale;
+        let (shift, image) = (12.0 * doc.scale, Rect::from(doc.crop));
+        // To the right and down, or back when hardly anything of the copy would be left on the image.
+        let along = |low: f32, high: f32| if low + 2.0 * shift > high { -shift } else { shift };
         self.last_id += 1;
         let copy = self.last_id;
-        if let Some(badge) = doc.numbers.get(id) {
-            let center = clamped(badge.center.offset(shift, shift), &doc.crop);
-            doc.numbers.add(Badge { id: copy, center }, badge.color, badge.size);
+        if let Some(Label { center, color, size, .. }) = doc.numbers.get(id) {
+            let beside = center.offset(along(center.x, image.right), along(center.y, image.bottom));
+            doc.numbers.add(Badge { id: copy, center: clamped(beside, &doc.crop) }, color, size);
         } else if let Some(mark) = doc.mark(id).cloned() {
+            let bounds = mark.painted_bounds(doc.scale, measure);
             let mut mark = Mark { id: copy, ..mark };
-            mark.offset(shift, shift);
+            mark.offset(along(bounds.left, image.right), along(bounds.top, image.bottom));
             doc.marks.push(mark);
         }
         if self.history.commit(doc, None, now) {

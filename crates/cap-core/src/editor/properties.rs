@@ -128,7 +128,7 @@ fn apply(e: &mut Editor, op: &Op, now: Duration) {
         Op::Undo => e.undo(),
         Op::Redo => e.redo(),
         Op::Delete => e.delete(now),
-        Op::Duplicate => e.duplicate(now),
+        Op::Duplicate => e.duplicate(M, now),
         Op::Nudge(x, y) => drop(e.nudge(*x, *y, now)),
         Op::Saved => e.mark_saved(),
     }

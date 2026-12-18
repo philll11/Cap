@@ -345,7 +345,7 @@ fn a_duplicate_of_a_number_gets_the_next_number() {
     click(&mut e, 100.0, 100.0);
     click(&mut e, 200.0, 100.0);
     click(&mut e, 100.0, 100.0);
-    e.duplicate(T0);
+    e.duplicate(M, T0);
     assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2), (112.0, 3)]);
 }
 
@@ -893,4 +893,35 @@ fn a_digit_too_many_leaves_the_number_as_it_is() {
     assert_eq!(numbers(&e), [(100.0, 100), (200.0, 101)]);
     e.undo();
     assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2)]);
+}
+
+#[test]
+fn a_mark_cannot_be_dragged_off_the_image() {
+    for to in [(1500.0, -400.0), (-300.0, 2000.0)] {
+        let mut e = editor(Tool::Rectangle);
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0));
+        e.set_tool(Tool::Select, M, T0);
+        drag(&mut e, (200.0, 150.0), to);
+        let held = Point::new(to.0.clamp(0.0, 1000.0), to.1.clamp(0.0, 800.0));
+        assert_eq!(rect(&e).center(), held);
+    }
+}
+
+#[test]
+fn copies_stay_on_the_image() {
+    let mut e = editor(Tool::Rectangle);
+    drag(&mut e, (900.0, 700.0), (960.0, 760.0));
+    for _ in 0..20 {
+        e.duplicate(M, T0);
+    }
+    assert_eq!(e.document().marks.len(), 21);
+    let seen = image(&e).inflate(-10.0);
+    let bounds = |m: &Mark| m.painted_bounds(1.0, M);
+    assert!(e.document().marks.iter().all(|m| bounds(m).overlaps(&seen)), "{:?}", e.document().marks);
+
+    let mut e = editor(Tool::Number);
+    click(&mut e, 1000.0, 800.0);
+    click(&mut e, 1000.0, 800.0);
+    e.duplicate(M, T0);
+    assert_eq!(numbers(&e), [(1000.0, 1), (988.0, 2)], "the copy does not hide the original");
 }

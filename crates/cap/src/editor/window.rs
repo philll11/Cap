@@ -537,7 +537,7 @@ impl EditorWindow {
             Action::CopyAndClose => self.copy(true),
             Action::Save => self.save(),
             Action::SaveAs => self.save_as(),
-            Action::Duplicate => self.change(Editor::duplicate),
+            Action::Duplicate => self.change(|e, now| e.duplicate(&MarkText, now)),
             Action::Delete => self.change(Editor::delete),
             Action::ZoomIn => self.zoom(|v| v.zoom_step(true, None)),
             Action::ZoomOut => self.zoom(|v| v.zoom_step(false, None)),
