@@ -14,11 +14,15 @@ use windows::{
     Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        System::Threading::GetCurrentThreadId,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow},
+            WindowsAndMessaging::{
+                FindWindowExW, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow, ShowWindow,
+            },
         },
     },
+    core::PCWSTR,
 };
 
 use crate::capture::{from_win, pointer};
@@ -68,6 +72,21 @@ pub fn handle(window: &Window) -> Option<HWND> {
             _ => None,
         })
         .flatten()
+}
+
+/// The window of this thread that a library made under this class name.
+pub fn find_own(class: PCWSTR) -> Option<HWND> {
+    let mut window = None;
+    // SAFETY: plain queries. A window that closes in between only ends the search.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, window, class, None) {
+            if GetWindowThreadProcessId(next, None) == GetCurrentThreadId() {
+                return Some(next);
+            }
+            window = Some(next);
+        }
+    }
+    None
 }
 
 pub fn bring_to_front(window: &Window) {

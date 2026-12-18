@@ -12,6 +12,7 @@ use windows::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
         },
+        UI::Shell::{DefSubclassProc, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageTime, MSGFLT_ALLOW,
             RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowTextW, WM_CLOSE, WM_ENDSESSION,
@@ -22,7 +23,7 @@ use windows::{
     core::{HSTRING, Result, w},
 };
 
-use crate::{instance, launch::Command};
+use crate::{instance, launch::Command, windowing};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -39,8 +40,8 @@ pub enum Event {
     /// The person signs out, or an installer replaces the program. Windows can stop the program as soon as this
     /// event is handled.
     SessionEnds,
-    /// Another program closes every window of this one, also the hidden ones of Slint and winit. Without those the
-    /// program cannot go on, or ask anything.
+    /// Another program, such as taskkill, closes the hidden windows of this one. Without them it cannot go on, or ask
+    /// anything.
     Closed,
 }
 
@@ -95,6 +96,10 @@ impl Host {
                 let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
             }
             let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+            // taskkill finds only this window while no other one is open, and without it nothing reaches the event loop.
+            if let Some(winit) = windowing::find_own(w!("Winit Thread Event Target")) {
+                let _ = SetWindowSubclass(winit, Some(guard), 0, 0);
+            }
             Ok(Self { window })
         }
     }
@@ -139,6 +144,23 @@ fn may_end(window: HWND) -> bool {
         }
     };
     may_end
+}
+
+/// Stands before the procedure of a window that must not close by itself.
+unsafe extern "system" fn guard(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if let (WM_CLOSE, Some(handler)) = (message, HANDLER.get()) {
+        handler(Event::Closed);
+        return LRESULT(0);
+    }
+    // SAFETY: the arguments are passed on unchanged.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

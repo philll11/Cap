@@ -5,18 +5,18 @@ use slint::{PlatformError, SharedPixelBuffer};
 use windows::{
     Win32::{
         Foundation::{LPARAM, WPARAM},
-        System::Threading::GetCurrentThreadId,
         UI::{
             HiDpi::GetSystemMetricsForDpi,
-            WindowsAndMessaging::{
-                FindWindowExW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SM_CXSMICON,
-            },
+            WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW, SM_CXSMICON},
         },
     },
     core::w,
 };
 
-use crate::{Tray, identity, windowing::WorkArea};
+use crate::{
+    Tray, identity,
+    windowing::{self, WorkArea},
+};
 
 const ICON: &str = include_str!("../assets/cap.svg");
 
@@ -42,18 +42,9 @@ pub fn update(tray: &Tray, keys: impl Fn(Action) -> Option<String>, has_trouble:
 ///
 /// Slint adds the icon again when it hears that there is a new taskbar, and leaves one that is there in its place.
 pub fn add_if_missing() {
-    let mut window = None;
-    // SAFETY: the texts outlive the calls, and the message has no pointers.
-    unsafe {
-        while let Ok(next) = FindWindowExW(None, window, w!("SlintSystemTrayWindow"), None) {
-            if GetWindowThreadProcessId(next, None) == GetCurrentThreadId() {
-                let message = RegisterWindowMessageW(w!("TaskbarCreated"));
-                let _ = PostMessageW(Some(next), message, WPARAM(0), LPARAM(0));
-                return;
-            }
-            window = Some(next);
-        }
-    }
+    let Some(window) = windowing::find_own(w!("SlintSystemTrayWindow")) else { return };
+    // SAFETY: the text outlives the call, and the message has no pointers.
+    let _ = unsafe { PostMessageW(Some(window), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0)) };
 }
 
 fn tooltip(keys: Option<String>, has_trouble: bool) -> String {
