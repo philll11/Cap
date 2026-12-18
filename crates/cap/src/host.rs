@@ -14,9 +14,9 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageTime, MSGFLT_ALLOW,
-            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION,
-            WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY,
+            WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
     core::{HSTRING, Result, w},
@@ -39,6 +39,9 @@ pub enum Event {
     /// The person signs out, or an installer replaces the program. Windows can stop the program as soon as this
     /// event is handled.
     SessionEnds,
+    /// Another program closes every window of this one, also the hidden ones of Slint and winit. Without those the
+    /// program cannot go on, or ask anything.
+    Closed,
 }
 
 /// Numbers that Windows gives to the two messages that have no fixed number.
@@ -149,7 +152,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             WTS_SESSION_UNLOCK => Some(Event::Unlocked),
             _ => None,
         },
-        WM_ENDSESSION if wparam.0 != 0 => Some(Event::SessionEnds),
+        WM_ENDSESSION => Some(Event::SessionEnds),
+        WM_CLOSE => Some(Event::Closed),
         m if m == messages.command && m != 0 => Command::from_number(wparam.0).map(Event::Command),
         m if m == messages.taskbar_created && m != 0 => Some(Event::TaskbarCreated),
         _ => None,

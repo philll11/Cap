@@ -55,7 +55,7 @@ const TRAY_FADE: Duration = Duration::from_millis(500);
 const LIST_CHECK: Duration = Duration::from_millis(25);
 const LIST_CLOSES: Duration = Duration::from_secs(2);
 const LIST_FADE: Duration = Duration::from_millis(200);
-/// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
+/// How long saves may go on when the program has to stop. Windows ends a program that takes five seconds.
 const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long nothing has to be captured or closed before the program gives memory back.
 const IDLE: Duration = Duration::from_secs(3);
@@ -360,8 +360,12 @@ impl App {
             Event::Locked => overlay::cancel(),
             Event::Unlocked => self.check_shortcuts(),
             Event::SessionEnds => {
-                self.finish_work(Some(LAST_SAVES));
+                self.save_everything();
                 let _ = slint::quit_event_loop();
+            }
+            Event::Closed => {
+                self.save_everything();
+                std::process::exit(0);
             }
         }
     }
@@ -733,6 +737,13 @@ impl App {
     /// Whether the program can stop right away without losing marks.
     fn may_end(&self) -> bool {
         self.editors.borrow().iter().all(|editor| editor.can_close())
+    }
+
+    /// Saves the marks that exist nowhere else, because the program has to stop and cannot ask.
+    fn save_everything(&self) {
+        let editors = self.editors.borrow().clone();
+        editors.iter().filter(|editor| !editor.is_safe()).for_each(|editor| editor.save());
+        self.finish_work(Some(LAST_SAVES));
     }
 
     /// Takes back Quit, because the person wants to keep an editor.
