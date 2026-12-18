@@ -240,7 +240,17 @@ impl App {
         tray.on_capture(|| from_tray(Action::Capture));
         tray.on_capture_window(|| from_tray(Action::CaptureWindow));
         tray.on_capture_screen(|| from_tray(Action::CaptureScreen));
-        tray.on_open_folder(|| later(|| with(|app| app.open_folder())));
+        tray.on_open_folder(|| {
+            later(|| {
+                with(|app| {
+                    app.open_folder(|app, opened| {
+                        if !opened {
+                            app.complain(&format!("{} could not be opened.", app.screenshots_folder().display()));
+                        }
+                    });
+                });
+            });
+        });
         tray.on_preferences(|| later(|| with(|app| app.obey(Command::Preferences))));
         tray.on_about(|| later(|| with(|app| app.open_about())));
         tray.on_quit(|| later(|| with(|app| app.obey(Command::Quit))));
@@ -546,6 +556,10 @@ impl App {
         self.key_test.set(None);
     }
 
+    pub fn preferences(&self) -> Option<Rc<Preferences>> {
+        self.preferences.borrow().clone()
+    }
+
     pub fn forget_welcome(&self) {
         // Without a window that asks for it, the next press is not a test.
         if self.preferences.borrow().is_none() {
@@ -760,8 +774,7 @@ impl App {
 
     /// The folder that Save uses.
     pub fn screenshots_folder(&self) -> PathBuf {
-        let chosen = self.settings.borrow().folder.clone();
-        chosen.or_else(|| folders::screenshots().ok()).unwrap_or_else(std::env::temp_dir)
+        self.settings.borrow().folder.clone().unwrap_or_else(folders::screenshots)
     }
 
     /// The file that a screenshot gets when it is saved for the first time.
@@ -769,12 +782,15 @@ impl App {
         self.screenshots_folder().join(filename::file_name(folders::now()))
     }
 
-    fn open_folder(&self) {
+    /// Opens the folder that Save uses, and then tells `done` whether that worked.
+    pub fn open_folder(&self, done: impl FnOnce(&Rc<Self>, bool) + Send + 'static) {
         let folder = self.screenshots_folder();
-        let opened = std::fs::create_dir_all(&folder).is_ok() && folders::open(&folder).is_ok();
-        if !opened {
-            self.complain(&format!("{} could not be opened.", folder.display()));
-        }
+        // A folder on a network can take long to answer. Once it has, opening it is quick, and needs the COM of this
+        // thread.
+        self.save_in_background(
+            move || std::fs::create_dir_all(&folder).map(|()| folder),
+            move |app, folder| done(app, folder.is_ok_and(|folder| folders::open(&folder).is_ok())),
+        );
     }
 }
 

@@ -22,7 +22,7 @@ use slint::{
 use crate::{
     PreferencesWindow as Ui, ShortcutRow,
     app::{App, app},
-    autostart, dialogs, folders,
+    autostart, dialogs,
     hotkeys::Trouble,
     keys, windowing,
 };
@@ -129,10 +129,12 @@ impl Preferences {
             });
         });
         on!(on_reset_folder, |_window, app| app.change_settings(|s| s.folder = None));
-        on!(on_open_folder, |window, app| {
-            let folder = app.screenshots_folder();
-            let failed = std::fs::create_dir_all(&folder).is_err() || folders::open(&folder).is_err();
-            window.general_error(failed, "The folder could not be opened.");
+        on!(on_open_folder, |_window, app| {
+            app.open_folder(|app, opened| {
+                if let Some(preferences) = app.preferences() {
+                    preferences.general_error(!opened, "The folder could not be opened.");
+                }
+            });
         });
         on!(on_give_back, |window, app| {
             let failed = app.give_print_screen_back().is_err();
