@@ -877,3 +877,17 @@ fn a_bubble_does_not_cover_what_it_points_at() {
         }
     }
 }
+
+#[test]
+fn a_digit_too_many_leaves_the_number_as_it_is() {
+    let mut e = editor(Tool::Number);
+    click(&mut e, 100.0, 100.0);
+    click(&mut e, 200.0, 100.0);
+    click(&mut e, 100.0, 100.0);
+    for (n, digit) in [1, 0, 0, 0, 7].into_iter().enumerate() {
+        assert!(e.type_digit(digit, ms(n as u64 * 300)));
+    }
+    assert_eq!(numbers(&e), [(100.0, 100), (200.0, 101)]);
+    e.undo();
+    assert_eq!(numbers(&e), [(100.0, 1), (200.0, 2)]);
+}

@@ -377,17 +377,14 @@ impl Editor {
     /// A digit pressed on the canvas. Returns whether a badge was selected to receive it.
     pub fn type_digit(&mut self, digit: u32, now: Duration) -> bool {
         let Some(id) = self.selected_badge() else { return false };
-        let so_far = self
-            .digits
-            .filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE)
-            .map(|d| Digits { value: d.value * 10 + digit, last: now, ..d })
-            .filter(|d| d.value <= MAX_START);
+        let so_far = self.digits.filter(|d| d.id == id && now.saturating_sub(d.last) <= TYPING_PAUSE);
         if so_far.is_none() {
             self.finish_number();
         }
-        let digits = so_far.unwrap_or(Digits { id, value: digit, last: now });
-        self.digits = Some(digits);
-        self.type_number(digits.value, now);
+        // A digit that would make the number too large does not count.
+        let value = so_far.map_or(digit, |d| Some(d.value * 10 + digit).filter(|n| *n <= MAX_START).unwrap_or(d.value));
+        self.digits = Some(Digits { id, value, last: now });
+        self.type_number(value, now);
         true
     }
 

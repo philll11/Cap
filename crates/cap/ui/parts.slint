@@ -195,7 +195,15 @@ export component NumberField {
     accessible-value: edit.text;
     accessible-action-set-value(text) => {
         edit.text = text;
+        root.take(text);
+    }
+
+    function take(text: string) {
         root.typed(text);
+        // The value stays where it is when the number is too large, and the field has to show that.
+        if text.to-float() > root.value.to-float() {
+            edit.text = root.value;
+        }
     }
 
     Rectangle {
@@ -221,7 +229,7 @@ export component NumberField {
         vertical-alignment: TextVerticalAlignment.center;
         color: Palette.foreground;
         edited => {
-            root.typed(self.text);
+            root.take(self.text);
         }
         accepted => {
             root.done();
