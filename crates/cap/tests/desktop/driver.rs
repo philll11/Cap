@@ -805,6 +805,11 @@ pub fn difference(a: &Bitmap, b: &Bitmap) -> (RangeInclusive<u32>, RangeInclusiv
     (columns, range(height, &|y| (0..width).any(|x| pixel(a, x, y) != pixel(b, x, y))))
 }
 
+/// Whether the pattern is what `look_at` saw. Its neighbours always differ, unlike those in an empty window.
+pub fn is_pattern(seen: &[[u8; 4]]) -> bool {
+    seen.windows(2).all(|two| two[0] != two[1])
+}
+
 /// The pixels of a small square around a place on the screen, without the pointer.
 pub fn look_at((x, y): Point) -> Vec<[u8; 4]> {
     const REACH: i32 = 5;

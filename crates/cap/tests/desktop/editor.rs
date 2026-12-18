@@ -312,10 +312,15 @@ fn losing_the_keyboard_ends_a_drag() {
     let plain = copied_after(before);
     let editor = cap.editor();
     let (x, y) = editor.middle();
+    // Below the board, which shows the same pattern behind the editor.
+    let shows_the_pattern = || is_pattern(&look_at((x - 70, y + 40)));
+    until("the picture in the editor", || shows_the_pattern().then_some(()));
     press(&[u16::from(b'O')]);
-    point_at((x - 100, y - 80));
+    point_at((x - 100, y + 20));
     hold();
-    point_at((x - 40, y - 40));
+    point_at((x - 40, y + 60));
+    // The shortcut can arrive before a movement that came earlier.
+    until("the covered area", || (!shows_the_pattern()).then_some(()));
     // The next capture takes the keyboard while the button is still down.
     cap.freeze();
     let_go();
@@ -438,15 +443,15 @@ fn the_next_number_stays_under_the_pointer_while_zooming() {
     drag(board.at(0, 0), board.at(399, 299));
     let editor = cap.editor();
     let (x, y) = editor.middle();
-    let (near, far) = ((x - 60, y - 40), (x + 100, y + 60));
+    // The first place is below the board, which shows the same pattern behind the editor.
+    let (near, far) = ((x - 60, y + 70), (x + 100, y - 40));
     press(&[u16::from(b'N')]);
     point_at(far);
     let small = until("the picture at its own size", || {
         let seen = look_at(near);
         // A window that has just opened can still fade in.
         sleep(Duration::from_millis(100));
-        // Neighbours differ in the pattern, and not in an empty window.
-        (look_at(near) == seen && seen.windows(2).all(|two| two[0] != two[1])).then_some(seen)
+        (look_at(near) == seen && is_pattern(&seen)).then_some(seen)
     });
     press(&[CTRL, PLUS]);
     let large = until("a larger picture", || Some(look_at(near)).filter(|seen| *seen != small));
