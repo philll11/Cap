@@ -548,16 +548,10 @@ impl Editor {
     /// The document with one mark moved. Badges stay on the image, where a hidden one would still take a number.
     fn with_moved(&self, id: MarkId, dx: f32, dy: f32) -> Document {
         let mut doc = self.document().clone();
-        let (mut dx, mut dy) = (dx, dy);
-        if let Some(Label { center, .. }) = doc.numbers.get(id) {
-            // A crop can leave the middle of a badge just outside. It may stay there, but not go further.
-            let along =
-                |from: f32, by: f32, low: f32, high: f32| (from + by).clamp(low.min(from), high.max(from)) - from;
-            let area = Rect::from(doc.crop);
-            dx = along(center.x, dx, area.left, area.right);
-            dy = along(center.y, dy, area.top, area.bottom);
-        }
         doc.move_by(id, dx, dy);
+        if let Some(badge) = doc.numbers.get(id) {
+            doc.numbers.move_to(id, clamped(badge.center, &doc.crop));
+        }
         doc
     }
 

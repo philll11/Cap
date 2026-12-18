@@ -272,7 +272,8 @@ impl Document {
         self.crop = area;
         let (kept, scale) = (Rect::from(area), self.scale);
         self.marks.retain(|m| m.painted_bounds(scale, measure).overlaps(&kept));
-        self.numbers.retain(|l| badge_reaches(l, scale, &kept, 0.0));
+        // Less than half a badge does not show its number, and would still take one.
+        self.numbers.retain(|l| kept.contains(l.center));
     }
 
     pub fn mark(&self, id: MarkId) -> Option<&Mark> {
@@ -304,7 +305,9 @@ impl Document {
         if let Some(mark) = self.mark_mut(id) {
             mark.offset(dx, dy);
         }
-        self.numbers.move_by(id, dx, dy);
+        if let Some(badge) = self.numbers.get(id) {
+            self.numbers.move_to(id, badge.center.offset(dx, dy));
+        }
     }
 
     /// Marks in the order they are painted, without the numbers on top.
@@ -433,14 +436,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_badge_beside_the_corner_of_a_crop_does_not_keep_its_number() {
+    fn a_badge_keeps_its_number_while_its_centre_is_in_the_crop() {
         let mut d = blank(400, 400, 1.0);
-        for (id, x) in [(1, 300.0), (2, 100.0), (3, 350.0)] {
+        for (id, x) in [(1, 100.0), (2, 200.0), (3, 300.0)] {
             d.numbers.add(Badge { id, center: Point::new(x, 100.0) }, Color::Red, Size::Medium);
         }
-        // The corner lies inside the square around badge 2, but outside the circle.
-        d.crop_to(PxRect::new(113, 113, 400, 400), &FixedWidth);
-        assert_eq!(d.numbers.labels().map(|l| (l.id, l.number)).collect::<Vec<_>>(), [(1, 1), (3, 2)]);
+        let shown = |d: &Document| d.numbers.labels().map(|l| (l.id, l.number)).collect::<Vec<_>>();
+        d.crop_to(PxRect::new(100, 0, 300, 100), &FixedWidth);
+        assert_eq!(shown(&d), [(1, 1), (2, 2), (3, 3)], "on the edge");
+        d.crop_to(PxRect::new(101, 0, 300, 100), &FixedWidth);
+        assert_eq!(shown(&d), [(2, 1), (3, 2)]);
     }
 
     #[test]

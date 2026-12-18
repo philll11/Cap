@@ -184,6 +184,18 @@ proptest! {
         })?;
     }
 
+    /// A hidden badge would still take a number.
+    #[test]
+    fn badges_stay_on_the_image(run in runs()) {
+        play(&run, |e, _, _, _, _| {
+            for d in [e.view(), e.document()] {
+                let image = Rect::from(d.crop);
+                prop_assert!(d.numbers.labels().all(|l| image.contains(l.center)), "{:?} in {:?}", d.numbers, image);
+            }
+            Ok(())
+        })?;
+    }
+
     #[test]
     fn the_selection_exists(run in runs()) {
         play(&run, |e, _, _, _, _| {

@@ -124,10 +124,9 @@ impl Numbers {
         self.tidy();
     }
 
-    pub fn move_by(&mut self, id: MarkId, dx: f32, dy: f32) {
+    pub fn move_to(&mut self, id: MarkId, center: Point) {
         if let Some((s, b)) = self.position(id) {
-            let badge = &mut self.series[s].badges[b];
-            badge.center = badge.center.offset(dx, dy);
+            self.series[s].badges[b].center = center;
         }
     }
 

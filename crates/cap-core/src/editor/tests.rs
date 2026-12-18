@@ -492,17 +492,20 @@ fn a_badge_dragged_off_the_image_leaves_no_gap() {
 }
 
 #[test]
-fn a_badge_that_a_crop_left_outside_moves_by_one_pixel() {
+fn a_badge_moves_to_the_edge_of_a_crop_and_survives_the_next_one() {
     let mut e = editor(Tool::Number);
-    click(&mut e, 190.0, 300.0);
     e.set_tool(Tool::Crop, M, T0);
     drag(&mut e, (200.0, 100.0), (900.0, 700.0));
     e.apply_crop(M, T0);
-    assert_eq!(numbers(&e), [(190.0, 1)]);
-    e.set_tool(Tool::Select, M, T0);
-    click(&mut e, 202.0, 300.0);
-    assert!(e.nudge(0.0, 1.0, T0));
-    assert_eq!(e.document().numbers.get(1).map(|l| l.center), Some(Point::new(190.0, 301.0)));
+    click(&mut e, 890.1, 300.0);
+    click(&mut e, 890.1, 300.0);
+    assert!(e.nudge(15.0, 1.0, T0));
+    assert_eq!(e.document().numbers.get(1).map(|l| l.center), Some(Point::new(900.0, 301.0)));
+    assert!(!e.nudge(1.0, 0.0, T0), "it is at the edge already");
+    e.set_tool(Tool::Crop, M, T0);
+    drag(&mut e, (300.0, 200.0), (950.0, 600.0));
+    e.apply_crop(M, T0);
+    assert_eq!(numbers(&e), [(900.0, 1)]);
 }
 
 #[test]
