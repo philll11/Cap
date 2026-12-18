@@ -48,8 +48,8 @@ use windows::{
                 GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
-                WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SETTEXT,
-                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+                WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_PAINT,
+                WM_QUERYENDSESSION, WM_SETTEXT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -338,6 +338,15 @@ pub struct Cap {
 impl Cap {
     /// Starts the program with `settings`, and waits until it listens to its shortcuts.
     pub fn start(name: &str, settings: &str) -> Self {
+        Self::start_with(name, settings, &[])
+    }
+
+    /// Starts the program as Windows does at sign-in, and waits until it listens to its shortcuts.
+    pub fn start_at_sign_in(name: &str, settings: &str) -> Self {
+        Self::start_with(name, settings, &["--autostart"])
+    }
+
+    fn start_with(name: &str, settings: &str, arguments: &[&str]) -> Self {
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop").join(name);
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).expect("make the folder");
@@ -345,7 +354,8 @@ impl Cap {
         let shortcuts = "capture = \"F20\"\n\"capture.window\" = \"Alt+F20\"\n\"capture.screen\" = \"Ctrl+F20\"";
         let text = format!("welcomed = true\nfolder = \"{shots}\"\n{settings}\n[shortcuts]\n{shortcuts}\n");
         fs::write(folder.join("settings.toml"), text).expect("write the settings");
-        let cap = Self { process: Self::command(&folder).spawn().expect("start the program"), folder };
+        let process = Self::command(&folder).args(arguments).spawn().expect("start the program");
+        let cap = Self { process, folder };
         until("the program takes its shortcut", || (!is_free(F20)).then_some(()));
         cap
     }
@@ -461,9 +471,19 @@ impl Cap {
         unsafe { SendMessageW(self.host(), WM_QUERYENDSESSION, None, None).0 != 0 }
     }
 
-    /// Whether the program has made its icon next to the clock.
-    pub fn has_icon(&self) -> bool {
-        windows_of(self.process.id()).iter().any(|window| window.class == "SlintSystemTrayWindow")
+    /// The window behind the icon next to the clock, once the program has made the icon.
+    pub fn icon(&self) -> Option<HWND> {
+        let windows = windows_of(self.process.id());
+        windows.iter().find(|window| window.class == "SlintSystemTrayWindow").map(|window| window.handle)
+    }
+
+    /// Clicks the icon, with the message that the taskbar sends to Slint. The icon itself can be in the hidden list.
+    pub fn click_icon(&self) {
+        const FROM_TASKBAR: u32 = WM_APP + 1;
+        const ICON: WPARAM = WPARAM(1);
+        let window = until("the icon next to the clock", || self.icon());
+        // SAFETY: the message has no pointers.
+        unsafe { PostMessageW(Some(window), FROM_TASKBAR, ICON, LPARAM(WM_LBUTTONUP as isize)) }.expect("click");
     }
 
     pub fn is_frozen(&self) -> bool {

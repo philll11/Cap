@@ -22,15 +22,15 @@ use windows::{
             Direct2D::ID2D1Bitmap1,
             Gdi::{InvalidateRect, ValidateRect},
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
             Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, VK_SHIFT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessagePos, IDC_CROSS,
-                IsWindow, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetCursorPos, SetForegroundWindow,
-                ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-                WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessagePos,
+                GetWindowThreadProcessId, IDC_CROSS, IsWindow, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetCursorPos, SetForegroundWindow, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -318,8 +318,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_HOTKEY => press(if wparam.0 as i32 == ESCAPE_ID { vk::ESCAPE } else { vk::ENTER }, true),
         WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
             let next = HWND(lparam.0 as *mut _);
+            // Another pane, or the editor of the capture before, which can still be opening. Neither means that the
+            // person went to another program.
+            // SAFETY: plain queries. Without a window, the first one returns 0.
+            let is_own = unsafe { GetWindowThreadProcessId(next, None) == GetCurrentThreadId() };
             let left = |s: &mut Session| {
-                let left = s.opened.elapsed() > SETTLING && s.panes.iter().all(|p| p.window.0 != next);
+                let left = s.opened.elapsed() > SETTLING && !is_own;
                 if left {
                     // The next window keeps the focus. Windows may only give it after this message.
                     s.before = HWND::default();

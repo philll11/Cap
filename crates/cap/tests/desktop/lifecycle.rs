@@ -1,6 +1,6 @@
 //! Starting, stopping and starting again.
 
-use std::fs;
+use std::{fs, thread::sleep, time::Duration};
 
 use crate::driver::*;
 
@@ -35,6 +35,26 @@ fn quitting_with_marks_asks_first() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn a_capture_takes_quit_back() {
+    let _turn = desktop();
+    let board = Board::open();
+    let mut cap = Cap::start("used", "");
+    leave_a_mark(&board, &cap);
+    let editor = cap.editor();
+    let quit = cap.ask_to_quit();
+    until("the question", || editor.control("Discard"));
+    cap.freeze();
+    press(&[ESC]);
+    assert!(!quit.wait(), "the program is in use");
+    editor.click_on("Discard");
+    cap.wait_until_gone("Screenshot");
+    cap.freeze();
+    press(&[ESC]);
+    assert!(cap.is_running());
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn windows_does_not_shut_down_over_marks() {
     let _turn = desktop();
     let board = Board::open();
@@ -57,7 +77,7 @@ fn damaged_settings_are_set_aside() {
     // The shortcuts in the file still work, or `start` would have waited in vain.
     let kept = fs::read_to_string(cap.folder().join("settings.damaged.toml")).expect("the old file is there");
     assert!(kept.contains("styles = 5"), "{kept}");
-    until("the icon next to the clock", || cap.has_icon().then_some(()));
+    until("the icon next to the clock", || cap.icon());
     cap.wait_until_it_says("Some settings could not be read. The old file was kept as settings.damaged.toml.");
 }
 
@@ -68,6 +88,19 @@ fn damaged_settings_are_told_before_a_shortcut_that_does_not_work() {
     let _taken = Taken::new(F20);
     let cap = Cap::start("damaged-taken", "styles = 5\n");
     cap.wait_until_it_says("Some settings could not be read. The old file was kept as settings.damaged.toml.");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn damaged_settings_stay_told_at_sign_in() {
+    let _turn = desktop();
+    let _taken = Taken::new(F20);
+    let cap = Cap::start_at_sign_in("damaged-sign-in", "styles = 5\n");
+    let text = "Some settings could not be read. The old file was kept as settings.damaged.toml.";
+    cap.wait_until_it_says(text);
+    // The shortcuts have had their last try at the start.
+    sleep(Duration::from_secs(6));
+    cap.wait_until_it_says(text);
 }
 
 #[test]

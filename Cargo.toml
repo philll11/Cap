@@ -31,6 +31,6 @@ codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
 
-# Carries three fixes for Windows. See vendor/README.md.
+# Carries fixes for Windows. See vendor/README.md.
 [patch.crates-io]
 winit = { path = "vendor/winit" }

@@ -59,6 +59,24 @@ fn pressing_again_takes_the_whole_screen() {
 
 #[test]
 #[ignore = "takes over the desktop"]
+fn a_double_click_on_the_icon_freezes_the_screen() {
+    let _turn = desktop();
+    let _board = Board::open();
+    let cap = Cap::start("icon", COPY_ONLY);
+    let before = copies();
+    cap.click_icon();
+    sleep(Duration::from_millis(150));
+    cap.click_icon();
+    until("the screen freezes", || cap.is_frozen().then_some(()));
+    sleep(Duration::from_millis(500));
+    assert!(cap.is_frozen(), "the second click ended the capture");
+    assert_eq!(copies(), before, "something was copied");
+    press(&[ESC]);
+    until("the screen is free again", || (!cap.is_frozen()).then_some(()));
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
 fn esc_leaves_everything_as_it_was() {
     let _turn = desktop();
     let _board = Board::open();
@@ -89,6 +107,22 @@ fn a_window_that_comes_to_the_front_keeps_the_keyboard() {
     }
     until("the screen is free again", || (!cap.is_frozen()).then_some(()));
     until("the new window has the keyboard", || preferences.has_focus().then_some(()));
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn the_editor_of_the_capture_before_leaves_the_screen_frozen() {
+    let _turn = desktop();
+    let _board = Board::open();
+    let cap = Cap::start("next", "");
+    press(&[CTRL, F20]);
+    press(&[F20]);
+    until("the editor opens on the frozen screen", || (cap.is_frozen() && !cap.editors().is_empty()).then_some(()));
+    sleep(Duration::from_secs(1));
+    assert!(cap.is_frozen(), "the editor ended the capture");
+    press(&[ESC]);
+    until("the screen is free again", || (!cap.is_frozen()).then_some(()));
+    cap.editor();
 }
 
 #[test]

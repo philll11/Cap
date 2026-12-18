@@ -422,10 +422,6 @@ impl App {
     }
 
     fn obey(self: &Rc<Self>, command: Command) {
-        if command != Command::Quit {
-            // Who asks for something wants the program to stay, also while an editor still holds up an earlier Quit.
-            self.keep_running();
-        }
         match command {
             Command::Capture => self.capture(Action::Capture),
             Command::CaptureWindow => self.capture(Action::CaptureWindow),
@@ -442,6 +438,7 @@ impl App {
 
     /// Starts one of the four captures. Safe to call from a window procedure.
     pub fn capture(self: &Rc<Self>, action: Action) {
+        self.keep_running();
         if overlay::is_open() {
             if action == Action::Capture {
                 overlay::shortcut_again();
@@ -559,8 +556,7 @@ impl App {
         if !self.settings.borrow().welcomed {
             return self.open_welcome();
         }
-        // A message about damaged settings appears only once, while the others come back at the next start.
-        if self.notices.is_open() || self.tell_about_trouble(false) {
+        if self.tell_about_trouble(false) {
             return;
         }
         let text = match self.working_keys(Action::Capture) {
@@ -570,8 +566,12 @@ impl App {
         self.notices.show(Notice { text, ..Notice::default() });
     }
 
-    /// Returns whether there was something to tell.
+    /// Tells why a shortcut does not work, if one does not. Returns whether a message is open.
     fn tell_about_trouble(&self, at_sign_in: bool) -> bool {
+        // A message about damaged settings appears only once, while the others come back at the next start.
+        if self.notices.is_open() {
+            return true;
+        }
         let Settings { shortcuts, took_print_screen, .. } = self.settings();
         // Who left the key with Windows does not need to hear that at every sign-in.
         let is_lost = self.key_owner() == KeyOwner::Windows && (took_print_screen || !at_sign_in);
@@ -591,6 +591,7 @@ impl App {
     }
 
     pub fn open_preferences(&self, tab: Tab) {
+        self.keep_running();
         let open = self.preferences.borrow().clone();
         match open {
             Some(preferences) => preferences.show(tab),
@@ -779,7 +780,8 @@ impl App {
         self.finish_work(Some(LAST_SAVES));
     }
 
-    /// Takes back Quit, because the person wants to keep an editor or uses the program again.
+    /// Takes back Quit, which an editor can still hold up, because the person wants to keep that editor or uses the
+    /// program again.
     pub fn keep_running(&self) {
         if self.is_quitting.take() {
             instance::stay(&self.instance);
@@ -951,7 +953,14 @@ fn leave_tray(action: Action, clicked: Instant) {
     }
     capture::leave_taskbar();
     let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
-    Timer::single_shot(pause, move || with(|app| app.capture(action)));
+    Timer::single_shot(pause, move || {
+        with(|app| {
+            // Only a second press of the shortcut takes the whole screen. A double click on the icon means one click.
+            if !overlay::is_open() {
+                app.capture(action);
+            }
+        });
+    });
 }
 
 #[cfg(test)]
