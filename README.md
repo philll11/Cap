@@ -99,8 +99,8 @@ Uninstalling Cap gives it back as well.
 Another screenshot tool may hold the key, for example Greenshot or ShareX.
 Close that program or change its shortcuts, or choose other keys for Cap.
 
-While the window of a program that runs as administrator has the focus, such as Task Manager, Windows can keep the key to itself.
-Click the Cap icon next to the clock instead.
+While the window of a program that runs as administrator has the focus, such as Task Manager, Windows keeps the key to itself.
+**Alt + Print Screen** and **Ctrl + Print Screen** still work there, and so does a click on the Cap icon next to the clock.
 
 ## Privacy
 
