@@ -151,7 +151,10 @@ impl Mark {
                 line.union(&Rect::from_corners(*to, end)).inflate(stroke * ARROW_HEAD_WIDTH / 2.0)
             }
             Shape::Line { from, to } => Rect::from_corners(*from, *to).inflate(stroke),
-            Shape::Rectangle(r) | Shape::Ellipse(r) => r.inflate(self.size.outline() * scale),
+            Shape::Rectangle(r) | Shape::Ellipse(r) => {
+                let width = self.size.outline() * scale;
+                outline(r, width).inflate(width / 2.0)
+            }
             Shape::Pen(points) => bounds_of(points).inflate(stroke),
             Shape::Text { .. } => text_box(),
             Shape::Bubble { tip, .. } => {
@@ -188,6 +191,13 @@ impl Mark {
             _ => 2,
         }
     }
+}
+
+/// The middle of the line around a rectangle or ellipse. The whole line lies inside `area`, so that a shape along the
+/// edge of the image keeps it. On an area that is narrower than the line, it runs along the middle.
+pub fn outline(area: &Rect, width: f32) -> Rect {
+    let (x, y) = (width.min(area.width()) / 2.0, width.min(area.height()) / 2.0);
+    Rect { left: area.left + x, top: area.top + y, right: area.right - x, bottom: area.bottom - y }
 }
 
 fn bounds_of(points: &[Point]) -> Rect {
