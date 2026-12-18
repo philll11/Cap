@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{Mutex, MutexGuard, PoisonError, mpsc},
@@ -34,8 +35,8 @@ use windows::{
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
                 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
-                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, MapVirtualKeyW, RegisterHotKey, SendInput,
-                UnregisterHotKey, VIRTUAL_KEY,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+                MapVirtualKeyW, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
@@ -618,4 +619,31 @@ pub fn decode(bytes: &[u8]) -> Bitmap {
 /// Blue, green, red and alpha of one pixel.
 pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
     &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
+}
+
+// Drags in single steps
+
+/// Presses the left button where the pointer is.
+pub fn hold() {
+    mouse(MOUSEEVENTF_LEFTDOWN);
+}
+
+pub fn let_go() {
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
+pub fn right_click() {
+    mouse(MOUSEEVENTF_RIGHTDOWN);
+    mouse(MOUSEEVENTF_RIGHTUP);
+}
+
+/// The columns and the rows, from the first to the last, in which two pictures of the same size differ.
+pub fn difference(a: &Bitmap, b: &Bitmap) -> (RangeInclusive<u32>, RangeInclusive<u32>) {
+    let range = |length: u32, differs: &dyn Fn(u32) -> bool| {
+        let first = (0..length).find(|at| differs(*at)).expect("the pictures are the same");
+        first..=(first..length).rfind(|at| differs(*at)).unwrap_or(first)
+    };
+    let (width, height) = (a.width(), a.height());
+    let columns = range(width, &|x| (0..height).any(|y| pixel(a, x, y) != pixel(b, x, y)));
+    (columns, range(height, &|y| (0..width).any(|x| pixel(a, x, y) != pixel(b, x, y))))
 }

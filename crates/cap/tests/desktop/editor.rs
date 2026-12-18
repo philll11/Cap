@@ -127,3 +127,83 @@ fn two_editors_do_not_mix_their_marks() {
         }
     }
 }
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_speech_bubble_stays_on_the_picture() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("bubble", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    press(&[u16::from(b'S')]);
+    // The box opens to the right of the middle, where there is no room for the whole text.
+    click(editor.middle());
+    type_text("Click here to save it all");
+    let before = copies();
+    press(&[CTRL, ENTER]);
+    let (columns, _) = difference(&plain, &copied_after(before));
+    assert!(*columns.start() < 180, "the box did not move to the left: {columns:?}");
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn another_button_ends_a_drag() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("buttons", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    let (x, y) = editor.middle();
+    press(&[u16::from(b'O')]);
+    point_at((x - 100, y - 80));
+    hold();
+    point_at((x - 40, y - 40));
+    right_click();
+    point_at((x + 100, y + 80));
+    let_go();
+    let before = copies();
+    press(&[CTRL, ENTER]);
+    let (columns, rows) = difference(&plain, &copied_after(before));
+    // Obfuscate covers whole pixels.
+    assert!(columns.clone().count() <= 62 && rows.clone().count() <= 42, "{columns:?}, {rows:?}");
+    cap.wait_until_gone("Screenshot");
+}
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn losing_the_keyboard_ends_a_drag() {
+    let _turn = desktop();
+    let board = Board::open();
+    let cap = Cap::start("interrupted", "");
+    let before = copies();
+    cap.freeze();
+    drag(board.at(0, 0), board.at(399, 299));
+    let plain = copied_after(before);
+    let editor = cap.editor();
+    let (x, y) = editor.middle();
+    press(&[u16::from(b'O')]);
+    point_at((x - 100, y - 80));
+    hold();
+    point_at((x - 40, y - 40));
+    // The next capture takes the keyboard while the button is still down.
+    cap.freeze();
+    let_go();
+    press(&[ESC]);
+    until("the screen is free again", || (!cap.is_frozen()).then_some(()));
+    point_at((x + 100, y + 80));
+    click_title(&editor);
+    until("the editor gets the keyboard", || editor.has_focus().then_some(()));
+    let before = copies();
+    press(&[CTRL, ENTER]);
+    let (columns, rows) = difference(&plain, &copied_after(before));
+    assert!(columns.clone().count() <= 62 && rows.clone().count() <= 42, "{columns:?}, {rows:?}");
+    cap.wait_until_gone("Screenshot");
+}
