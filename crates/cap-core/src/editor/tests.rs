@@ -956,3 +956,25 @@ fn the_edges_of_the_image_and_of_a_crop_frame_can_be_dragged() {
         assert_eq!(e.crop_frame(), Some(PxRect::new(200, 0, 1000, 800)));
     }
 }
+
+#[test]
+fn a_drag_that_was_ended_does_not_follow_the_pointer() {
+    let mut e = editor(Tool::Obfuscate);
+    e.pressed(pointer(100.0, 100.0), M, T0);
+    e.moved(pointer(200.0, 150.0), M);
+    e.finish_gesture(M, T0);
+    e.moved(pointer(500.0, 350.0), M);
+    // The release can still arrive.
+    e.released(pointer(500.0, 350.0), M, T0);
+    assert_eq!(rect(&e), Rect { left: 100.0, top: 100.0, right: 200.0, bottom: 150.0 });
+    assert_eq!(e.document().marks.len(), 1);
+}
+
+#[test]
+fn ending_a_drag_leaves_a_text_open() {
+    let mut e = editor(Tool::Text);
+    click(&mut e, 100.0, 100.0);
+    e.set_text("Not finished", M);
+    e.finish_gesture(M, T0);
+    assert!(e.typing().is_some());
+}

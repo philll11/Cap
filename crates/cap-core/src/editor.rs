@@ -251,6 +251,13 @@ impl Editor {
         self.finish_text(now);
     }
 
+    /// Ends and keeps a drag whose release will not arrive, for example because another window took the pointer.
+    pub fn finish_gesture(&mut self, measure: &dyn TextMeasure, now: Duration) {
+        if self.gesture != Gesture::None {
+            self.settle(measure, now);
+        }
+    }
+
     /// Ends whatever is in progress and forgets it.
     fn abandon(&mut self) {
         if let Gesture::Crop { before, .. } = self.gesture {
@@ -432,10 +439,7 @@ impl Editor {
     }
 
     pub fn pressed(&mut self, pointer: Pointer, measure: &dyn TextMeasure, now: Duration) {
-        // The last release got lost, for example because the screen was locked during a drag.
-        if self.gesture != Gesture::None {
-            self.settle(measure, now);
-        }
+        self.finish_gesture(measure, now);
         self.hover = Some(pointer);
         self.history.end_burst();
         self.digits = None;

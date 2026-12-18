@@ -202,6 +202,8 @@ impl EditorWindow {
             (Some(window), WindowEvent::KeyboardInput { event, is_synthetic: false, .. }) => window.key(event),
             (Some(window), WindowEvent::Focused(false)) => {
                 window.space_is_down.set(false);
+                window.let_go();
+                window.refresh();
                 EventResult::Propagate
             }
             (Some(window), WindowEvent::ScaleFactorChanged { .. }) => {
@@ -347,6 +349,8 @@ impl EditorWindow {
         let now = self.now();
         match step {
             PointerStep::Down => {
+                // Slint only follows one button at a time, so the release of the other one can get lost.
+                self.let_go();
                 if button == PointerEventButton::Middle || self.space_is_down.get() {
                     self.panning.set(Some(at));
                 } else if button == PointerEventButton::Left {
@@ -363,7 +367,8 @@ impl EditorWindow {
                     editor.moved(pointer, &MarkText);
                 }
             }
-            PointerStep::Up | PointerStep::Cancel => {
+            PointerStep::Cancel => self.let_go(),
+            PointerStep::Up => {
                 if self.panning.take().is_none() && button == PointerEventButton::Left {
                     self.editor.borrow_mut().released(pointer, &MarkText, now);
                 }
@@ -376,6 +381,12 @@ impl EditorWindow {
         if matches!(step, PointerStep::Down) && self.ui.get_is_typing() {
             self.ui.invoke_focus_text();
         }
+    }
+
+    /// Ends a drag whose release may not arrive. What it drew so far stays.
+    fn let_go(&self) {
+        self.panning.set(None);
+        self.editor.borrow_mut().finish_gesture(&MarkText, self.now());
     }
 
     fn pointer_left(&self) {
