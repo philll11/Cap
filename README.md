@@ -167,6 +167,14 @@ cargo test --workspace
 | `crates/cap` | The program: capture, overlay, editor and Preferences |
 | `vendor` | A copy of one dependency with three fixes, explained in [its own README](vendor/README.md) |
 
+The tests in `crates/cap/tests/desktop` start the real program and use the keyboard, the mouse and the clipboard of the computer they run on.
+`cargo test` leaves them out, and GitHub runs them for every pull request.
+To run them yourself, use a computer that you do not need meanwhile:
+
+```
+cargo test --package cap --test desktop -- --ignored
+```
+
 `scripts/package.ps1` builds the installer and the portable version, and needs [cargo-about](https://github.com/EmbarkStudios/cargo-about).
 A tag such as `v1.0.0` makes GitHub build a draft release, with the notes of that version from [CHANGELOG.md](CHANGELOG.md).
 
