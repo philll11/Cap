@@ -288,7 +288,7 @@ pub fn check(shortcut: Shortcut, scope: Scope) -> Verdict {
             if ctrl && alt && types_text {
                 return Verdict::Warn("On some keyboards, Ctrl + Alt types special characters.");
             }
-            if ctrl && !alt && !shift && types_text {
+            if ctrl != alt && !shift && !stands_alone {
                 return Verdict::Warn("This shortcut will stop working in other apps.");
             }
         }
@@ -389,7 +389,7 @@ mod tests {
         ] {
             assert!(matches!(global(refused), Verdict::Refuse(_)), "{refused}");
         }
-        for warned in ["F5", "Ctrl+S", "Ctrl+Alt+E"] {
+        for warned in ["F5", "Ctrl+S", "Ctrl+Alt+E", "Ctrl+Tab", "Ctrl+Space", "Ctrl+Left", "Alt+F"] {
             assert!(matches!(global(warned), Verdict::Warn(_)), "{warned}");
         }
     }
