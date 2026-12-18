@@ -201,14 +201,14 @@ fn a_late_automatic_save_leaves_the_marks_in_the_file() {
     press(&[u16::from(b'N')]);
     click(editor.middle());
     press(&[CTRL, u16::from(b'S')]);
-    cap.saved_file();
+    let has_a_mark = |file| !Board::is_in(&decode(&fs::read(file).expect("read the file")), 0, 0);
+    until("the mark in the file", || has_a_mark(cap.saved_file()).then_some(()));
     drop(held);
     // Quitting waits for every copy and save.
     assert!(cap.start_again("--quit"));
     assert!(!cap.is_running());
-    let [file] = &cap.shots()[..] else { panic!("one capture has one file: {:?}", cap.shots()) };
-    let saved = decode(&fs::read(file).expect("read the file"));
-    assert!(!Board::is_in(&saved, 0, 0), "the file has no mark");
+    assert_eq!(cap.shots().len(), 1, "one capture has one file");
+    assert!(has_a_mark(cap.saved_file()), "the file has no mark");
 }
 
 #[test]
@@ -312,10 +312,15 @@ fn losing_the_keyboard_ends_a_drag() {
     let plain = copied_after(before);
     let editor = cap.editor();
     let (x, y) = editor.middle();
+    // Below the board, which shows the same pattern behind the editor.
+    let shows_the_pattern = || is_pattern(&look_at((x - 70, y + 40)));
+    until("the picture in the editor", || shows_the_pattern().then_some(()));
     press(&[u16::from(b'O')]);
-    point_at((x - 100, y - 80));
+    point_at((x - 100, y + 20));
     hold();
-    point_at((x - 40, y - 40));
+    point_at((x - 40, y + 60));
+    // The shortcut can arrive before a movement that came earlier.
+    until("the covered area", || (!shows_the_pattern()).then_some(()));
     // The next capture takes the keyboard while the button is still down.
     cap.freeze();
     let_go();
@@ -438,12 +443,15 @@ fn the_next_number_stays_under_the_pointer_while_zooming() {
     drag(board.at(0, 0), board.at(399, 299));
     let editor = cap.editor();
     let (x, y) = editor.middle();
-    let (near, far) = ((x - 60, y - 40), (x + 100, y + 60));
+    // The first place is below the board, which shows the same pattern behind the editor.
+    let (near, far) = ((x - 60, y + 70), (x + 100, y - 40));
     press(&[u16::from(b'N')]);
     point_at(far);
     let small = until("the picture at its own size", || {
-        // Neighbours differ in the pattern, and not in an empty window.
-        Some(look_at(near)).filter(|seen| seen.windows(2).all(|two| two[0] != two[1]))
+        let seen = look_at(near);
+        // A window that has just opened can still fade in.
+        sleep(Duration::from_millis(100));
+        (look_at(near) == seen && is_pattern(&seen)).then_some(seen)
     });
     press(&[CTRL, PLUS]);
     let large = until("a larger picture", || Some(look_at(near)).filter(|seen| *seen != small));

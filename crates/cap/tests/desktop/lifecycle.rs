@@ -5,13 +5,15 @@ use std::fs;
 use crate::driver::*;
 
 /// Opens an editor with one mark that is neither copied nor saved.
-fn leave_a_mark(board: &Board, cap: &Cap) {
+fn leave_a_mark(board: &Board, cap: &Cap) -> Found {
     cap.freeze();
     drag(board.at(0, 0), board.at(399, 299));
     let editor = cap.editor();
     press(&[u16::from(b'N')]);
     click(editor.middle());
+    // What another program sends can arrive before a click that came earlier.
     until("the mark counts", || (!cap.lets_the_session_end()).then_some(()));
+    editor
 }
 
 #[test]
@@ -20,11 +22,7 @@ fn quitting_with_marks_asks_first() {
     let _turn = desktop();
     let board = Board::open();
     let mut cap = Cap::start("quitting", "");
-    cap.freeze();
-    drag(board.at(0, 0), board.at(399, 299));
-    let editor = cap.editor();
-    press(&[u16::from(b'N')]);
-    click(editor.middle());
+    let editor = leave_a_mark(&board, &cap);
     let quit = cap.ask_to_quit();
     editor.click_on("Cancel");
     assert!(!quit.wait(), "the answer was Cancel");
