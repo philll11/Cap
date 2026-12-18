@@ -1,14 +1,9 @@
 //! What the capture overlay selects. Click, drag and Enter each mean one thing, so there is no mode to choose.
 
-use std::time::Duration;
-
 use crate::geometry::{Desktop, PxPoint, PxRect};
 
 /// Movement below this many logical pixels is still a click.
 const DRAG_THRESHOLD: f32 = 4.0;
-
-/// A second press of the capture shortcut only counts after the person has had time to see the overlay.
-const REPEAT_GUARD: Duration = Duration::from_millis(300);
 
 /// A window that was visible when the screen was frozen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,9 +171,9 @@ impl Picker {
         }
     }
 
-    /// The capture shortcut was pressed while the overlay was open for `visible`.
-    pub fn shortcut_again(&self, visible: Duration) -> Reply {
-        if visible < REPEAT_GUARD || self.is_dragging() {
+    /// The capture shortcut was pressed while the overlay is open.
+    pub fn shortcut_again(&self) -> Reply {
+        if self.is_dragging() {
             Reply::Nothing
         } else {
             Reply::Capture(Choice::Screen(self.desktop.monitor_at(self.pointer)))
@@ -310,10 +305,12 @@ mod tests {
     }
 
     #[test]
-    fn a_double_press_of_the_shortcut_is_ignored() {
-        let p = picker();
-        assert_eq!(p.shortcut_again(Duration::from_millis(200)), Reply::Nothing);
-        assert_eq!(p.shortcut_again(Duration::from_millis(400)), Reply::Capture(Choice::Screen(0)));
+    fn the_shortcut_again_takes_the_screen_but_not_during_a_drag() {
+        let mut p = picker();
+        assert_eq!(p.shortcut_again(), Reply::Capture(Choice::Screen(0)));
+        p.pressed(at(1200, 1000));
+        p.pointer_moved(at(1300, 1100));
+        assert_eq!(p.shortcut_again(), Reply::Nothing);
     }
 
     #[test]

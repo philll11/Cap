@@ -13,8 +13,8 @@ use windows::{
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
         },
         UI::WindowsAndMessaging::{
-            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, MSGFLT_ALLOW, RegisterClassW,
-            RegisterWindowMessageW, SetForegroundWindow, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION,
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetMessageTime, MSGFLT_ALLOW,
+            RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION,
             WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
             WTS_SESSION_UNLOCK,
         },
@@ -26,8 +26,10 @@ use crate::launch::Command;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    /// The shortcut with this id was pressed.
-    Hotkey(i32),
+    /// The shortcut with this id was pressed, at this time in milliseconds.
+    ///
+    /// The time is that of the press itself. The message can wait while the screen is being copied.
+    Hotkey(i32, u32),
     /// Another copy of the program passed this on.
     Command(Command),
     /// Explorer started again.
@@ -134,7 +136,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
     }
     let messages = MESSAGES.get();
     let event = match message {
-        WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
+        // SAFETY: a plain query about the message that is being handled.
+        WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32, unsafe { GetMessageTime() } as u32)),
         WM_WTSSESSION_CHANGE => match wparam.0 as u32 {
             WTS_SESSION_LOCK => Some(Event::Locked),
             WTS_SESSION_UNLOCK => Some(Event::Unlocked),

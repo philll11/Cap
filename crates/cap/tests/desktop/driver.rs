@@ -57,6 +57,9 @@ pub const ALT: u16 = 0x12;
 /// Hardly any keyboard has this key, so no other program uses it.
 pub const F20: u16 = 0x83;
 
+/// Settings that only copy, so that no editor opens.
+pub const COPY_ONLY: &str = "[after-capture]\nopen-editor = false\ncopy = true\nsave = false";
+
 /// How long a person would wait before saying that nothing happens.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -610,4 +613,9 @@ pub fn decode(bytes: &[u8]) -> Bitmap {
         other => panic!("Cap does not write {other:?}"),
     };
     Bitmap::new(frame.width, frame.height, pixels).expect("the size fits the pixels")
+}
+
+/// Blue, green, red and alpha of one pixel.
+pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
+    &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
 }

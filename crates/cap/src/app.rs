@@ -60,6 +60,9 @@ const IDLE: Duration = Duration::from_secs(3);
 /// How long the person gets to press Print Screen before the advice to sign out.
 const KEY_TEST: Duration = Duration::from_secs(10);
 
+/// Two presses of one shortcut closer together than this, in milliseconds, come from a worn key and not from a person.
+const BOUNCE: u32 = 60;
+
 const PRINT_SCREEN: Shortcut = Shortcut::plain(vk::PRINT_SCREEN);
 
 /// One screenshot, as it was taken.
@@ -94,6 +97,8 @@ pub struct App {
     preferences: RefCell<Option<Rc<Preferences>>>,
     welcome: RefCell<Option<Rc<Welcome>>>,
     about: RefCell<Option<Rc<About>>>,
+    /// When a shortcut was last pressed, and which one.
+    last_press: Cell<Option<(i32, u32)>>,
     /// How far taking Print Screen from the Snipping Tool has come.
     key_test: Cell<Option<KeyOwner>>,
     /// Quit was chosen, and goes on as soon as the last editor has closed.
@@ -197,6 +202,7 @@ impl App {
             preferences: RefCell::default(),
             welcome: RefCell::default(),
             about: RefCell::default(),
+            last_press: Cell::new(None),
             key_test: Cell::new(None),
             is_quitting: Cell::new(false),
             idle: Timer::default(),
@@ -306,7 +312,7 @@ impl App {
 
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Hotkey(id) => self.handle_hotkey(id),
+            Event::Hotkey(id, at) => self.handle_hotkey(id, at),
             Event::Command(command) => later(move || with(|app| app.obey(command))),
             Event::TaskbarCreated => self.retry_shortcuts(),
             // Nobody can see what they choose on the lock screen.
@@ -319,7 +325,11 @@ impl App {
         }
     }
 
-    fn handle_hotkey(self: &Rc<Self>, id: i32) {
+    fn handle_hotkey(self: &Rc<Self>, id: i32, at: u32) {
+        let before = self.last_press.replace(Some((id, at)));
+        if before.is_some_and(|(last, before)| last == id && at.wrapping_sub(before) < BOUNCE) {
+            return;
+        }
         let (recorded, action) = {
             let hotkeys = self.hotkeys.borrow();
             (hotkeys.recorded(id), hotkeys.action(id))

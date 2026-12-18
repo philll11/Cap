@@ -134,7 +134,7 @@ pub fn open(
 
 /// The capture shortcut was pressed while the overlay is open.
 pub fn shortcut_again() {
-    let reply = with_session(|s| s.picker.shortcut_again(s.opened.elapsed()));
+    let reply = with_session(|s| s.picker.shortcut_again());
     act(reply.unwrap_or(Reply::Nothing));
 }
 
