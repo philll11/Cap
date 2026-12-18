@@ -22,15 +22,19 @@ use windows::{
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+                SendInput, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+            },
             WindowsAndMessaging::{
-                EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
+                EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
                 GetLayeredWindowAttributes, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowLongW, IsIconic,
                 IsWindowVisible, IsZoomed, LWA_ALPHA, SM_REMOTESESSION, SetForegroundWindow, WDA_EXCLUDEFROMCAPTURE,
                 WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
             },
         },
     },
-    core::{BOOL, Error, Result, s, w},
+    core::{BOOL, Error, HSTRING, Result, s, w},
 };
 
 /// Radius of the rounded corners that Windows 11 gives to windows, in logical units.
@@ -272,24 +276,59 @@ fn windows() -> Vec<WindowArea> {
 fn focused_window() -> Option<WindowArea> {
     // SAFETY: a plain query.
     let window = unsafe { GetForegroundWindow() };
-    // The taskbar and the tray get the focus when they are clicked, but nobody means to capture them.
-    if is_of_class(window, &TASKBAR) { None } else { visible_area(window) }
+    // The taskbar gets the focus when it is clicked, but people mean the window that they had in front.
+    if is_of_class(window, &TASKBAR) { front_window() } else { visible_area(window) }
+}
+
+/// The front window, apart from those that always stay on top, such as the taskbar.
+fn front_window() -> Option<WindowArea> {
+    windows().into_iter().find(|window| {
+        // SAFETY: a plain query.
+        let style = unsafe { GetWindowLongW(HWND(window.id as *mut c_void), GWL_EXSTYLE) } as u32;
+        style & (WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0) == 0
+    })
 }
 
 /// Gives the focus back to the window that had it before the person clicked in the tray.
 pub fn leave_taskbar() {
-    let ordinary = |window: &WindowArea| {
-        // SAFETY: a plain query.
-        let style = unsafe { GetWindowLongW(HWND(window.id as *mut c_void), GWL_EXSTYLE) } as u32;
-        style & (WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0) == 0
-    };
-    if let Some(window) = windows().into_iter().find(ordinary) {
+    if let Some(window) = front_window() {
         // SAFETY: a plain call. Windows refuses it when another program was used in the meantime.
         let _ = unsafe { SetForegroundWindow(HWND(window.id as *mut c_void)) };
     }
 }
 
+/// Whether the list of hidden icons next to the clock is open.
+pub fn shows_hidden_icons() -> bool {
+    HIDDEN_ICONS.iter().any(|class| {
+        // SAFETY: the text outlives the call, and the rest are plain queries.
+        unsafe {
+            FindWindowW(&HSTRING::from(*class), None)
+                .is_ok_and(|list| IsWindowVisible(list).as_bool() && !is_cloaked(list))
+        }
+    })
+}
+
+/// Closes the list of hidden icons, which stays open after a click on an icon in it, even without the focus.
+///
+/// Returns whether the list had the focus, because only then it gets the key.
+pub fn close_hidden_icons() -> bool {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: flags, ..Default::default() } },
+    };
+    // SAFETY: plain calls, and the keys outlive theirs.
+    unsafe {
+        // Together with one of these keys, Esc opens the Start menu or goes to another window.
+        let is_held = [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|key| GetAsyncKeyState(key.0.into()) < 0);
+        if is_held || !is_of_class(GetForegroundWindow(), &HIDDEN_ICONS) {
+            return false;
+        }
+        SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) == 2
+    }
+}
+
 const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
+const HIDDEN_ICONS: [&str; 2] = ["NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"];
 const TASKBAR: [&str; 4] =
     ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"];
 
@@ -298,6 +337,14 @@ fn is_of_class(window: HWND, names: &[&str]) -> bool {
     // SAFETY: a plain query. It returns 0 for a window that was closed in the meantime.
     let length = unsafe { GetClassNameW(window, &mut class) } as usize;
     names.iter().any(|name| name.encode_utf16().eq(class[..length].iter().copied()))
+}
+
+/// Set for windows on another virtual desktop, for suspended apps and for parts of Windows that are closed.
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` outlives the call. It stays 0 for a window that was closed in the meantime.
+    let _ = unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32) };
+    cloaked != 0
 }
 
 /// The part of a window that a person sees, without the invisible borders around it.
@@ -310,11 +357,8 @@ fn visible_area(window: HWND) -> Option<WindowArea> {
         if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
             return None;
         }
-        // Set for windows on another virtual desktop and for suspended apps.
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
         let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
-        if cloaked != 0 || style & WS_EX_TRANSPARENT.0 != 0 {
+        if is_cloaked(window) || style & WS_EX_TRANSPARENT.0 != 0 {
             return None;
         }
         // The picture of the screen shows what is behind such a window, so nobody can aim at it.

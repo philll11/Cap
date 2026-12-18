@@ -45,9 +45,14 @@ use crate::{
 
 /// Another program can hold a shortcut for a moment while Windows starts.
 const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
-/// The list of hidden icons and the chosen row of the menu fade out, and must not be in the picture.
-/// Windows shows that row for about a third of a second after the click.
+/// The chosen row of the menu fades out, and must not be in the picture. Windows shows it for about a third of a
+/// second after the click.
 const TRAY_FADE: Duration = Duration::from_millis(500);
+/// How often to look whether the list of hidden icons has closed, how long that may take, and how long the list
+/// gets to fade out.
+const LIST_CHECK: Duration = Duration::from_millis(25);
+const LIST_CLOSES: Duration = Duration::from_secs(2);
+const LIST_FADE: Duration = Duration::from_millis(200);
 /// How long saves may go on after the person signs out. Windows stops a program that takes five seconds.
 const LAST_SAVES: Duration = Duration::from_secs(4);
 /// How long nothing has to be captured or closed before the program gives memory back.
@@ -813,8 +818,21 @@ fn with(f: impl FnOnce(&Rc<App>)) {
     }
 }
 
-/// Gives the focus back to the window behind the tray first, so that it is the one that gets captured.
+/// Waits until the menu and the list of hidden icons are gone. The window behind them gets the focus back, so that it
+/// is the one that gets captured.
 fn from_tray(action: Action) {
+    if !capture::close_hidden_icons() {
+        capture::leave_taskbar();
+    }
+    leave_tray(action, Instant::now());
+}
+
+fn leave_tray(action: Action, clicked: Instant) {
+    if capture::shows_hidden_icons() && clicked.elapsed() < LIST_CLOSES {
+        Timer::single_shot(LIST_CHECK, move || leave_tray(action, clicked));
+        return;
+    }
     capture::leave_taskbar();
-    Timer::single_shot(TRAY_FADE, move || with(|app| app.capture(action)));
+    let pause = TRAY_FADE.saturating_sub(clicked.elapsed()).max(LIST_FADE);
+    Timer::single_shot(pause, move || with(|app| app.capture(action)));
 }
