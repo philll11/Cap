@@ -414,6 +414,10 @@ impl App {
     }
 
     fn obey(self: &Rc<Self>, command: Command) {
+        if command != Command::Quit {
+            // Who asks for something wants the program to stay, also while an editor still holds up an earlier Quit.
+            self.keep_running();
+        }
         match command {
             Command::Capture => self.capture(Action::Capture),
             Command::CaptureWindow => self.capture(Action::CaptureWindow),
@@ -773,7 +777,7 @@ impl App {
         self.finish_work(Some(LAST_SAVES));
     }
 
-    /// Takes back Quit, because the person wants to keep an editor.
+    /// Takes back Quit, because the person wants to keep an editor or uses the program again.
     pub fn keep_running(&self) {
         if self.is_quitting.take() {
             instance::stay(&self.instance);
