@@ -201,14 +201,14 @@ fn a_late_automatic_save_leaves_the_marks_in_the_file() {
     press(&[u16::from(b'N')]);
     click(editor.middle());
     press(&[CTRL, u16::from(b'S')]);
-    cap.saved_file();
+    let has_a_mark = |file| !Board::is_in(&decode(&fs::read(file).expect("read the file")), 0, 0);
+    until("the mark in the file", || has_a_mark(cap.saved_file()).then_some(()));
     drop(held);
     // Quitting waits for every copy and save.
     assert!(cap.start_again("--quit"));
     assert!(!cap.is_running());
-    let [file] = &cap.shots()[..] else { panic!("one capture has one file: {:?}", cap.shots()) };
-    let saved = decode(&fs::read(file).expect("read the file"));
-    assert!(!Board::is_in(&saved, 0, 0), "the file has no mark");
+    assert_eq!(cap.shots().len(), 1, "one capture has one file");
+    assert!(has_a_mark(cap.saved_file()), "the file has no mark");
 }
 
 #[test]
