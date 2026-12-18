@@ -38,12 +38,12 @@ use windows::{
                 UnregisterHotKey, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
-                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowW,
-                GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowExW,
+                FindWindowW, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MSG, PostMessageW,
                 PostQuitMessage, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursorPos, SetWindowPos,
-                WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-                WS_VISIBLE,
+                WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SETTEXT,
+                WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         },
     },
@@ -334,12 +334,8 @@ impl Cap {
 
     /// Asks what Windows asks before it shuts down.
     pub fn lets_the_session_end(&self) -> bool {
-        let name = HSTRING::from(cap::instance::name(Some(&self.folder)));
-        // SAFETY: the text outlives the calls, and the message has no pointers.
-        unsafe {
-            let window = FindWindowW(&name, None).expect("find the program");
-            SendMessageW(window, WM_QUERYENDSESSION, None, None).0 != 0
-        }
+        // SAFETY: the message has no pointers.
+        unsafe { SendMessageW(self.host(), WM_QUERYENDSESSION, None, None).0 != 0 }
     }
 
     pub fn is_frozen(&self) -> bool {
@@ -618,4 +614,78 @@ pub fn decode(bytes: &[u8]) -> Bitmap {
 /// Blue, green, red and alpha of one pixel.
 pub fn pixel(picture: &Bitmap, x: u32, y: u32) -> &[u8; 4] {
     &picture.pixels().as_chunks::<4>().0[(y * picture.width() + x) as usize]
+}
+
+// What other programs do to this one
+
+impl Cap {
+    /// The hidden window that receives what Windows and other copies of the program send.
+    fn host(&self) -> HWND {
+        let name = HSTRING::from(cap::instance::name(Some(&self.folder)));
+        // SAFETY: the text outlives the call.
+        unsafe { FindWindowW(&name, None).expect("find the program") }
+    }
+
+    /// Ends the session as Windows does when it does not take no for an answer.
+    pub fn end_the_session(&self) {
+        // SAFETY: the message has no pointers.
+        unsafe { SendMessageW(self.host(), WM_ENDSESSION, Some(WPARAM(1)), None) };
+    }
+
+    /// Asks every window of the program to close, also the hidden ones.
+    pub fn close_all_windows(&self) {
+        let mut window = None;
+        // SAFETY: plain calls. A window that closes in between only ends the search.
+        unsafe {
+            while let Ok(next) = FindWindowExW(None, window, None, None) {
+                let mut owner = 0;
+                GetWindowThreadProcessId(next, Some(&mut owner));
+                if owner == self.process.id() {
+                    let _ = PostMessageW(Some(next), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                window = Some(next);
+            }
+        }
+    }
+
+    /// Makes the running copy look like a version that does not exist.
+    pub fn pose_as_another_version(&self) {
+        let title = HSTRING::from("Cap Screenshot 0.0.1");
+        // SAFETY: Windows copies the text to the other program, and the call returns after that.
+        unsafe { SendMessageW(self.host(), WM_SETTEXT, None, Some(LPARAM(title.as_ptr() as isize))) };
+    }
+
+    /// Starts another copy without any task, as a double click does.
+    pub fn start_by_hand(&self) -> Self {
+        let process = Self::command(&self.folder).spawn().expect("start the program again");
+        Self { process, folder: self.folder.clone() }
+    }
+
+    pub fn wait_until_ended(&mut self) {
+        until("the program ends", || (!self.is_running()).then_some(()));
+    }
+
+    /// Waits until a window of the program shows this text.
+    pub fn wait_until_it_says(&self, text: &str) {
+        until(text, || self.windows().iter().find_map(|window| window.control(text)));
+    }
+}
+
+/// A shortcut that another program holds, until it is dropped.
+pub struct Taken(i32);
+
+impl Taken {
+    pub fn new(code: u16) -> Self {
+        const ID: i32 = 2;
+        // SAFETY: a plain call for this thread.
+        unsafe { RegisterHotKey(None, ID, Default::default(), u32::from(code)).expect("the shortcut is free") };
+        Self(ID)
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        // SAFETY: the shortcut was registered on this thread.
+        let _ = unsafe { UnregisterHotKey(None, self.0) };
+    }
 }

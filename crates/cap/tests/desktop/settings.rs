@@ -23,3 +23,15 @@ fn a_new_shortcut_works_at_once() {
     let settings = fs::read_to_string(cap.folder().join("settings.toml")).expect("read the settings");
     assert!(settings.contains("F19"), "{settings}");
 }
+
+#[test]
+#[ignore = "takes over the desktop"]
+fn a_change_that_cannot_be_saved_is_told() {
+    let _turn = desktop();
+    let cap = Cap::start("unsaved", COPY_ONLY);
+    // A folder with the name of the file that the program writes first.
+    fs::create_dir(cap.folder().join("settings.toml.new")).expect("make the folder");
+    assert!(cap.start_again("--preferences"));
+    cap.window("Preferences").click_on("Open the editor");
+    cap.wait_until_it_says("The settings could not be saved. Changes are lost when Cap closes.");
+}
