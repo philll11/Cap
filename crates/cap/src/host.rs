@@ -134,6 +134,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
     if message == WM_QUERYENDSESSION {
         return LRESULT(isize::from(may_end(window)));
     }
+    if message == WM_ENDSESSION && wparam.0 == 0 {
+        // The shutdown was cancelled. Windows keeps the reason until it is taken back, and could show it next time.
+        // SAFETY: a plain call for a window of this thread.
+        let _ = unsafe { ShutdownBlockReasonDestroy(window) };
+        return LRESULT(0);
+    }
     let messages = MESSAGES.get();
     let event = match message {
         // SAFETY: a plain query about the message that is being handled.
