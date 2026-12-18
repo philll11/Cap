@@ -181,6 +181,7 @@ export component NumberField {
     in property <string> value;
     in property <length> text-space: 1px + 2.5rem;
     out property <bool> has-focus: edit.has-focus;
+    out property <bool> has-selection: edit.has-focus && edit.cursor-position-byte-offset != edit.anchor-position-byte-offset;
     callback typed(text: string);
     callback done();
     // The keyboard went elsewhere.

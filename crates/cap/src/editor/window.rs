@@ -521,7 +521,8 @@ impl EditorWindow {
             return EventResult::PreventDefault;
         }
         let action = app().and_then(|app| app.settings().shortcuts.editor_action(shortcut));
-        if let Some(action) = action.filter(|a| !is_typing || works_while_typing(*a, shortcut)) {
+        let selects = self.ui.get_has_selected_text();
+        if let Some(action) = action.filter(|a| !is_typing || works_while_typing(*a, shortcut, selects)) {
             // Holding a key down repeats only what people expect to repeat.
             let repeats = matches!(action, Action::Undo | Action::Redo | Action::ZoomIn | Action::ZoomOut);
             if !event.repeat || repeats {
@@ -983,8 +984,8 @@ fn zoom_steps(turned: f32, dy: f32) -> (i32, f32) {
     ((turned / NOTCH) as i32, turned % NOTCH)
 }
 
-/// Which commands keep working while a text or a field has the keyboard.
-fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
+/// Which commands keep working while a text or a field has the keyboard. `selects` tells whether some of it is selected.
+fn works_while_typing(action: Action, shortcut: Shortcut, selects: bool) -> bool {
     let is_command = matches!(
         action,
         Action::Copy
@@ -997,9 +998,14 @@ fn works_while_typing(action: Action, shortcut: Shortcut) -> bool {
             | Action::ZoomFit
             | Action::Close
     );
-    // Both together are AltGr, which types characters. With Ctrl, these letters belong to the text itself.
+    // Both together are AltGr, which types characters. With Ctrl, these letters belong to the text itself, but without
+    // a selection there is no text to copy.
     let types = shortcut.ctrl == shortcut.alt;
-    let edits = shortcut.ctrl && matches!(shortcut.key, 0x41 | 0x43 | 0x56 | 0x58 | 0x59 | 0x5A);
+    let edits = shortcut.ctrl
+        && match shortcut.key {
+            0x43 => selects,
+            key => matches!(key, 0x41 | 0x56 | 0x58 | 0x59 | 0x5A),
+        };
     is_command && !types && !edits
 }
 
@@ -1076,12 +1082,20 @@ mod tests {
 
     #[test]
     fn saving_works_while_typing_but_letters_stay_letters() {
-        assert!(works_while_typing(Action::Save, ctrl('S')));
-        assert!(works_while_typing(Action::CopyAndClose, Shortcut::ctrl(vk::ENTER)));
-        assert!(!works_while_typing(Action::Copy, ctrl('C')));
-        assert!(!works_while_typing(Action::Undo, ctrl('Z')));
-        assert!(!works_while_typing(Action::Tool(Tool::Arrow), Shortcut::plain(u16::from(b'A'))));
-        let alt_gr = Shortcut { alt: true, ..ctrl('E') };
-        assert!(!works_while_typing(Action::ZoomFit, alt_gr));
+        for selects in [false, true] {
+            assert!(works_while_typing(Action::Save, ctrl('S'), selects));
+            assert!(works_while_typing(Action::CopyAndClose, Shortcut::ctrl(vk::ENTER), selects));
+            assert!(!works_while_typing(Action::Undo, ctrl('Z'), selects));
+            assert!(!works_while_typing(Action::Tool(Tool::Arrow), Shortcut::plain(u16::from(b'A')), selects));
+            assert!(!works_while_typing(Action::Copy, Shortcut::plain(u16::from(b'K')), selects));
+            let alt_gr = Shortcut { alt: true, ..ctrl('E') };
+            assert!(!works_while_typing(Action::ZoomFit, alt_gr, selects));
+        }
+    }
+
+    #[test]
+    fn the_copy_key_copies_the_picture_unless_text_is_selected() {
+        assert!(works_while_typing(Action::Copy, ctrl('C'), false));
+        assert!(!works_while_typing(Action::Copy, ctrl('C'), true));
     }
 }

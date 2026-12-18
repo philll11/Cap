@@ -4,31 +4,55 @@ use std::{cell::RefCell, rc::Rc};
 
 use cap::EditorWindow;
 use slint::{
-    ComponentHandle, PhysicalSize,
+    ComponentHandle, PhysicalSize, SharedString,
     platform::{
         Key, Platform, PlatformError, WindowAdapter, WindowEvent,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     },
 };
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+struct Headless;
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
     }
+}
+
+fn open() -> EditorWindow {
+    // This fails when another test on the same thread has done it already.
+    let _ = slint::platform::set_platform(Box::new(Headless));
+    let ui = EditorWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.window().set_size(PhysicalSize::new(1000, 600));
+    ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui
+}
+
+fn press(ui: &EditorWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// Shows the number field, and goes there with the Tab key.
+fn go_to_number(ui: &EditorWindow) {
+    ui.set_has_number(true);
+    ui.set_number("7".into());
+    for _ in 0..30 {
+        if ui.get_field_has_keys() {
+            break;
+        }
+        press(ui, Key::Tab);
+    }
+    assert!(ui.get_field_has_keys(), "the Tab key never reaches the field");
+    // The field selects its number when it gets the keyboard.
+    slint::platform::update_timers_and_animations();
 }
 
 #[test]
 fn a_field_does_not_keep_a_number_that_is_too_large() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
-    let ui = EditorWindow::new().unwrap();
-    ui.show().unwrap();
-    window.set_size(PhysicalSize::new(1000, 600));
-    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
-    ui.set_has_number(true);
-    ui.set_number("7".into());
+    let ui = open();
     let typed = Rc::new(RefCell::new(Vec::new()));
     let (me, seen) = (ui.as_weak(), typed.clone());
     // As the program does: a number above the limit changes nothing.
@@ -38,23 +62,20 @@ fn a_field_does_not_keep_a_number_that_is_too_large() {
         }
         seen.borrow_mut().push(text.to_string());
     });
-
-    let press = |text: slint::SharedString| {
-        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window.dispatch_event(WindowEvent::KeyReleased { text });
-    };
-    for _ in 0..30 {
-        if ui.get_field_has_keys() {
-            break;
-        }
-        press(Key::Tab.into());
-    }
-    assert!(ui.get_field_has_keys(), "the Tab key never reaches the field");
-    // The field selects its number when it gets the keyboard.
-    slint::platform::update_timers_and_animations();
+    go_to_number(&ui);
     for key in ["1", "0", "0", "0", "5"] {
-        press(key.into());
+        press(&ui, key);
     }
-    press(Key::Backspace.into());
+    press(&ui, Key::Backspace);
     assert_eq!(*typed.borrow(), ["1", "10", "100", "1000", "1005", "10"]);
+}
+
+#[test]
+fn the_copy_key_belongs_to_a_field_only_while_its_number_is_selected() {
+    let ui = open();
+    assert!(!ui.get_has_selected_text());
+    go_to_number(&ui);
+    assert!(ui.get_has_selected_text());
+    press(&ui, "1");
+    assert!(!ui.get_has_selected_text());
 }

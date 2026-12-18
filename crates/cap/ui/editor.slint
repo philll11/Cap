@@ -210,6 +210,8 @@ export component EditorWindow inherits Window {
     out property <bool> canvas-has-keys: canvas-scope.has-focus;
     out property <bool> text-has-keys: text-box.has-focus;
     out property <bool> field-has-keys: number-field.has-focus || width-field.has-focus || height-field.has-focus;
+    // In the text or the field that has the keyboard.
+    out property <bool> has-selected-text: (text-box.has-focus && root.typed-cursor != root.typed-anchor) || number-field.has-selection || width-field.has-selection || height-field.has-selection;
 
     callback choose-tool(index: int);
     callback choose-color(index: int);
