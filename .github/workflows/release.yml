@@ -26,7 +26,7 @@ jobs:
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "$env:GITHUB_REF_NAME is not v$version" }
           if ("## $version" -notin (Get-Content CHANGELOG.md)) { throw "CHANGELOG.md has no notes for $version" }
       - run: cargo test --workspace --locked
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-about@0.9.3
       # There is no build cache here, so nothing from another run can end up in a release.
